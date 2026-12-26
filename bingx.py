@@ -33,6 +33,8 @@ async def _http(method, url, headers=None):
             j = json.loads(await r.text())
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
         raise BxError(0, type(e).__name__) from None
+    if "code" not in j and method == "GET":            # a few account endpoints answer without a wrapper
+        return j
     if j.get("code") != 0:
         c = j.get("code") or -1
         raise BxError(0 if c in (109500, 109702) else c, str(j.get("msg", ""))[:200])
