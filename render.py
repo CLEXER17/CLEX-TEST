@@ -20,7 +20,7 @@ def font(name, px):
 
 
 def price(x):
-    n = 2 if x >= 100 else 3 if x >= 10 else 4 if x >= 1 else 5 if x >= 0.1 else 7
+    n = 2 if x >= 100 else 3 if x >= 10 else 4 if x >= 1 else 5 if x >= 0.1 else 6 if x >= 0.01 else 8
     return f"{x:,.{n}f}"
 
 
@@ -122,6 +122,37 @@ def card(t, candles, closed=False, shown=None):
     d.text((56, 1030), "CLEXER", font=font("bold", 32), fill=TEXT, anchor="lm")
     d.text((W - 56, 1030), when(t["closed"] if done else t["opened"]), font=font("medium", 27), fill=MUTE, anchor="rm")
     return im
+
+
+def market_card(rows, closed_ms):
+    """rows: [(coin, price or None, rsi, rsi_14_ago, side or None)]. Fixed columns, so any phone font is fine."""
+    W, top, row = 1080, 250, 84
+    H = top + row * len(rows) + 110
+    im = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(im)
+    d.text((56, 72), "Market now", font=font("bold", 58), fill=TEXT, anchor="lm")
+    d.text((W - 56, 72), "15m close", font=font("medium", 32), fill=MUTE, anchor="rm")
+    cols = ((56, "Coin", "lm"), (500, "Price", "rm"), (670, "RSI now", "rm"), (850, "14 ago", "rm"), (W - 56, "Setup", "rm"))
+    for x, name, a in cols:
+        d.text((x, 190), name, font=font("medium", 30), fill=MUTE, anchor=a)
+    d.line((56, 225, W - 56, 225), fill=GRID, width=3)
+    for i, (coin, p, r, old, side) in enumerate(rows):
+        y = top + i * row + row // 2 - 10
+        if side:
+            d.rectangle((32, y - 38, W - 32, y + 38), fill=mix(BG, UP if side == "LONG" else DOWN, 0.18))
+        d.text((56, y), coin[:9], font=font("bold", 38), fill=TEXT, anchor="lm")
+        if p is None:
+            d.text((500, y), "no data", font=font("medium", 32), fill=AMBER, anchor="rm")
+        else:
+            d.text((500, y), price(p), font=font("mono", 36), fill=TEXT, anchor="rm")
+            d.text((670, y), f"{r:.1f}", font=font("mono", 36), fill=UP if r < 42 else DOWN if r > 58 else TEXT, anchor="rm")
+            d.text((850, y), f"{old:.1f}", font=font("mono", 36), fill=MUTE, anchor="rm")
+            d.text((W - 56, y), side or "-", font=font("bold", 34), fill={"LONG": UP, "SHORT": DOWN}.get(side, MUTE), anchor="rm")
+        if i:
+            d.line((56, y - row // 2, W - 56, y - row // 2), fill=GRID, width=1)
+    d.text((56, H - 48), "CLEXER", font=font("bold", 32), fill=TEXT, anchor="lm")
+    d.text((W - 56, H - 48), when(closed_ms), font=font("medium", 28), fill=MUTE, anchor="rm")
+    return png(im)
 
 
 def png(im):
