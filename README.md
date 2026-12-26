@@ -1,3 +1,4 @@
+[README.md](https://github.com/user-attachments/files/36870430/README.md)
 # CLEXER S12 Bot
 
 Paper trades the S12 strategy on live BingX prices, from Telegram. Exchange trading is included but off.
@@ -43,11 +44,14 @@ The bot then asks you in private to connect it.
 
 ## 5. Exchange trading (later)
 1. Create a BingX API key with futures trading only. **Never enable withdrawals.**
-2. Add `BINGX_API_KEY` and `BINGX_API_SECRET` in Railway Variables. Never send them in Telegram or commit them.
+2. In the bot, open **Admin > Exchange trading > API keys** and add the key, then the secret. The bot deletes both messages, checks the pair, and stores it encrypted. Keys that can withdraw are refused.
+   (Railway Variables `BINGX_API_KEY` and `BINGX_API_SECRET` still work as an alternative.)
 3. **Admin > Exchange trading > DEMO** uses virtual VST money. Check entries, SL, TP and the 4-hour exit there first.
 4. REAL also needs the variable `ALLOW_REAL_TRADING=yes`, then typing `START REAL` in the bot.
 
-Defaults: 0.5% risk, 2 open positions, 10x isolated, 3% daily loss stop. Only the owner can trade on an exchange.
+Defaults: 0.5% risk, 2 open positions, 1x isolated, 3% daily loss stop. Only the owner can trade on an exchange.
+
+To check your keys, use **Admin > Exchange trading > Test BingX connection**. It is read-only.
 
 ## Backup
 The bot sends you a database backup every day. To restore, send that `.db` file back to the bot.
@@ -61,6 +65,8 @@ The bot sends you a database backup every day. To restore, send that `.db` file 
 | `live.py` | BingX demo and real orders |
 | `render.py` | trade images and replay |
 | `notify.py` | alerts, replies, pins, broadcasts |
+| `pads.py` | keypad for each section |
+| `keys.py` | encrypted BingX keys |
 | `db.py`, `bingx.py`, `tg.py` | storage, BingX API, Telegram API |
 
 Fonts in `assets` are Space Grotesk and JetBrains Mono (SIL Open Font License).
