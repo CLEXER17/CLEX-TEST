@@ -45,7 +45,8 @@ def layout(sec, u, owner):
             [("🛰 Market now", "radar", "primary"), ("📜 History", "hist:0", "primary")],
             [("⚙️ Settings", "set", None), ("📘 Strategy", "rules", None)],
             [("⏹ Stop paper trading", "tog:trading:home", "danger") if u["trading"] else
-             ("▶️ Start paper trading", "tog:trading:home", "success")]] + ([[("👑 Admin", "adm", "success")]] if owner else [])
+             ("▶️ Start paper trading", "tog:trading:home", "success")],
+            ([("👑 Admin", "adm", "success")] if owner else []) + [("🙈 Hide keypad", "keypad", None)]]
 
 
 NAMES = {"main": "🏠 Main menu", "set": "⚙️ Settings", "bal": "💵 Starting balance", "lev": "🎚 Leverage", "mult": "📐 Position size",
@@ -64,8 +65,30 @@ def find(text, u, owner):
     return None
 
 
+def hidden(uid):
+    return db.get(f"nopad:{uid}", False)
+
+
+async def hide(ctx, uid):
+    db.put(f"nopad:{uid}", True)
+    k = f"ui:{uid}"
+    ui = db.get(k, {})
+    db.put(k, {a: b for a, b in ui.items() if a not in ("sig", "pad")})
+    await tg.call("sendMessage", chat_id=ctx["chat"], reply_markup={"remove_keyboard": True},
+                  text="🙈 Keypad hidden. To bring it back, send /keypad or use ⚙️ Settings.")
+    if ui.get("pad"):
+        try:
+            await tg.call("deleteMessage", chat_id=ctx["chat"], message_id=ui["pad"])
+        except tg.TgError:
+            pass
+    if ctx.get("mid"):
+        ctx["drop"], ctx["mid"] = ctx["mid"], None
+
+
 async def show(ctx, u, sec, owner):
     """Swap the keypad only when the section or a label changed. One small message carries it."""
+    if hidden(u["id"]):
+        return
     u = db.user(u["id"])
     k = f"ui:{u['id']}"
     ui, rows = db.get(k, {}), layout(sec, u, owner)
@@ -73,7 +96,7 @@ async def show(ctx, u, sec, owner):
     if ui.get("sig") == sig:
         return
     pad = {"keyboard": [[{"text": t, **({"style": s} if s else {})} for t, _, s in r] for r in rows],
-           "resize_keyboard": True, "is_persistent": True}
+           "resize_keyboard": True}
     m = await tg.call("sendMessage", chat_id=ctx["chat"], text=NAMES[sec], reply_markup=pad, disable_notification=True)
     old = ui.get("pad")
     db.put(k, {**ui, "sec": sec, "sig": sig, "pad": m["message_id"]})
