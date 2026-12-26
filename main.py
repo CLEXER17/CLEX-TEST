@@ -14,8 +14,10 @@ import aiohttp
 import bingx
 import db
 import engine
+import keys
 import live
 import notify
+import pads
 import render
 import strategy as S
 import tg
@@ -54,7 +56,7 @@ def storage_ok():
 
 
 async def show(ctx, text, markup=None):
-    """Edit the current menu, or send a new one when the button sat under a picture."""
+    """Edit the current menu, or send a new one and remove the old one."""
     if ctx.get("mid"):
         try:
             await tg.edit(ctx["chat"], ctx["mid"], text, markup)
@@ -63,12 +65,25 @@ async def show(ctx, text, markup=None):
             pass
     m = await tg.send(ctx["chat"], text, markup)
     ctx["mid"] = m["message_id"]
+    k = f"ui:{ctx['chat']}"
+    db.put(k, {**db.get(k, {}), "menu": ctx["mid"]})
+    old = ctx.pop("drop", None)
+    if old:
+        await quiet(tg.call("deleteMessage", chat_id=ctx["chat"], message_id=old))
+
+
+async def pad(ctx, u, sec):
+    await pads.show(ctx, u, sec, is_owner(u["id"]))
 
 
 async def animate(ctx, title, steps=("▱▱▱▱▱", "▰▱▱▱▱", "▰▰▰▱▱", "▰▰▰▰▰")):
     for s in steps:
         await show(ctx, f"{title}\n\n<code>{s}</code>")
         await asyncio.sleep(0.3)
+
+
+def mode_text():
+    return {"off": "⚪ OFF", "demo": "🧪 DEMO is ON", "real": "🚨 REAL MONEY is ON"}[live.cfg()["mode"]]
 
 
 def ask(uid, state):
@@ -78,6 +93,7 @@ def ask(uid, state):
 # ---------------------------------------------------------------- user screens
 
 async def home(ctx, u, *_):
+    await pad(ctx, u, "main")
     ask(u["id"], "")
     n = db.one("SELECT COUNT(*) n FROM trades WHERE user_id=? AND mode='paper' AND status='open'", u["id"])["n"]
     s = db.stats(u["id"])
@@ -87,6 +103,8 @@ async def home(ctx, u, *_):
             f"Open  <b>{n}</b>   ·   Closed  <b>{s['n']} / 200</b>\n"
             f"Leverage  <b>{u['leverage']}x</b>   ·   Size  <b>{u['mult']:g}x</b>\n"
             f"Paper trading  <b>{'ON' if u['trading'] else 'OFF'}</b>")
+    if is_owner(u["id"]):
+        text += f"\nExchange trading  <b>{mode_text()}</b>"
     if db.get("paused", False):
         text += "\n\n⏸ New entries are paused by the admin."
     await show(ctx, text, kb(
@@ -174,25 +192,36 @@ async def stats(ctx, u, *_):
 
 
 async def radar(ctx, u, *_):
-    await animate(ctx, "🛰 <b>Reading live BingX candles</b>")
-    coins = [r["symbol"] for r in db.rows("SELECT symbol FROM coins WHERE status='on' ORDER BY pos")]
+    if not ctx.get("photo"):
+        await animate(ctx, "🛰 <b>Reading live BingX candles</b>")
+    names = [r["symbol"] for r in db.rows("SELECT symbol FROM coins WHERE status='on' ORDER BY pos LIMIT 40")]
+    cut = db.now_ms() // S.TF_MS * S.TF_MS
 
     async def look(sym):
         try:
             c = await bingx.klines(sym, limit=40)
-            cut = db.now_ms() // S.TF_MS * S.TF_MS
             return sym, S.analyse([x for x in c if x["t"] < cut])
         except bingx.BxError:
             return sym, None
-    out = [f"{'coin':<6}{'price':>11}{'RSI':>6}{'-14':>6}"]
-    for sym, a in await asyncio.gather(*(look(c) for c in coins)):
-        name = sym.replace("-USDT", "")[:6]
-        mark = {"LONG": " ▲", "SHORT": " ▼"}.get(a and a["side"], "")
-        out.append(f"{name:<6}{render.price(a['price']):>11}{a['rsi']:>6.1f}{a['rsi_old']:>6.1f}{mark}" if a else f"{name:<6}{'no data':>11}")
+    got = await asyncio.gather(*(look(c) for c in names))
+    rows = [(sym.replace("-USDT", ""), a["price"], a["rsi"], a["rsi_old"], a["side"]) if a else
+            (sym.replace("-USDT", ""), None, 0, 0, None) for sym, a in got]
     nxt = S.TF_MS - db.now_ms() % S.TF_MS
-    await show(ctx, "🛰 <b>Market now</b>\nLast closed 15m candle\n\n<pre>" + "\n".join(out[:80]) + "</pre>\n"
-               f"▲ long setup   ▼ short setup\nNext scan in {nxt // 60000}m {nxt // 1000 % 60:02d}s",
-               kb([btn("🔄 Refresh", "radar", "primary"), BACK]))
+    foot = f"Next scan in {nxt // 60000}m {nxt // 1000 % 60:02d}s"
+    markup = kb([btn("🔄 Refresh", "radar", "primary"), BACK])
+    if not u["images"]:
+        lines = [f"<b>{n}</b>: {render.price(p)}\nRSI {r:.1f}, 14 ago {o:.1f}{', <b>' + sd + ' setup</b>' if sd else ''}" if p is not None
+                 else f"<b>{n}</b>: no data" for n, p, r, o, sd in rows]
+        return await show(ctx, "🛰 <b>Market now</b>\n\n" + "\n\n".join(lines) + f"\n\n{foot}", markup)
+    pic = await asyncio.to_thread(render.market_card, rows, cut)
+    cap = f"🛰 <b>Market now</b>\n{foot}"
+    if ctx.get("photo"):                                # Refresh: replace the picture in the same message
+        await tg.call("editMessageMedia", files={"pic": ("market.png", pic)}, chat_id=ctx["chat"], message_id=ctx["photo"],
+                      media={"type": "photo", "media": "attach://pic", "caption": cap, "parse_mode": "HTML"}, reply_markup=markup)
+        return
+    await tg.media(ctx["chat"], "photo", pic, "market.png", cap, markup)
+    if ctx.get("mid"):
+        await quiet(tg.call("deleteMessage", chat_id=ctx["chat"], message_id=ctx["mid"]))
 
 
 async def rules(ctx, u, *_):
@@ -207,6 +236,7 @@ async def rules(ctx, u, *_):
 
 
 async def settings(ctx, u, *_):
+    await pad(ctx, u, "set")
     ask(u["id"], "")
     u = db.user(u["id"])
     t = lambda name, key: btn(f"{name}: {'ON' if u[key] else 'OFF'}", f"tog:{key}:set", on(u[key]))
@@ -227,6 +257,7 @@ async def toggle(ctx, u, key, back):
 
 
 async def bal(ctx, u, *_):
+    await pad(ctx, u, "bal")
     ask(u["id"], "bal")
     await show(ctx, "💵 <b>Starting balance</b>\n\nChoose one, or type any amount from 10 to 10,000,000.",
                kb([btn(f"${x:,}", f"balok:{x}", "primary") for x in (15, 100, 500)],
@@ -263,9 +294,10 @@ async def lev(ctx, u, x=None):
         db.set_user(u["id"], leverage=x, state="")
         return await settings(ctx, u)
     ask(u["id"], "lev")
+    await pad(ctx, u, "lev")
     b = lambda v: btn(f"{v}x", f"lev:{v}", "success" if v == u["leverage"] else "primary")
     await show(ctx, "🎚 <b>Leverage</b>\n\nChoose one, or type a number from 1 to 125. It applies to new trades.\n\n"
-               "At 1x to 5x, some S12 trades can be skipped because the margin is already used.",
+               "At 1x, a trade needs its full position value as margin, so <b>most S12 trades can be skipped</b>. Skips are counted in Stats.",
                kb([b(v) for v in (1, 2, 3, 5)], [b(v) for v in (10, 20, 50)], [btn("⬅️ Settings", "set")]))
 
 
@@ -274,6 +306,7 @@ async def mult(ctx, u, x=None):
         if float(x) in (0.5, 1, 2, 3, 5):
             db.set_user(u["id"], mult=float(x))
         return await settings(ctx, u)
+    await pad(ctx, u, "mult")
     b = lambda v: btn(f"{v:g}x = {v * 0.5:g}% risk", f"mult:{v}", "success" if v == u["mult"] else "danger" if v > 2 else "primary")
     await show(ctx, "📐 <b>Position size</b>\n\nS12 is tested at 1x. A change applies to new trades, so use 1x for the clean 200-trade result.",
                kb([b(0.5), b(1)], [b(2), b(3)], [b(5)], [btn("⬅️ Settings", "set")]))
@@ -299,12 +332,13 @@ async def send_csv(ctx, u, *_):
 # ---------------------------------------------------------------- owner screens
 
 async def admin(ctx, u, *_):
+    await pad(ctx, u, "adm")
     ask(u["id"], "")
     h, age = engine.health, lambda t: f"{int(time.time() - t)}s ago" if t else "waiting"
     users = db.one("SELECT COUNT(*) n FROM users")["n"]
     chan = db.get("channel_name") or "not connected"
     text = (f"👑 <b>Admin</b>\n\nAccess  <b>{'PUBLIC' if db.get('public', False) else 'PRIVATE'}</b>  ·  {users} users\n"
-            f"Channel  <b>{esc(chan)}</b>\nExchange trading  <b>{live.cfg()['mode'].upper()}</b>\n"
+            f"Channel  <b>{esc(chan)}</b>\nExchange trading  <b>{mode_text()}</b>\n"
             f"Last scan  {age(h['scan'])}\nLast price check  {age(h['poll'])}\n"
             f"Storage  {'✅ volume' if storage_ok() else '🚨 NO VOLUME: data is lost on redeploy'}")
     if h["error"]:
@@ -315,7 +349,7 @@ async def admin(ctx, u, *_):
         [btn("📢 Channel", "chan", "primary"), btn("📣 Broadcast", "bc", "primary")],
         [btn("🔓 Make public" if not db.get("public", False) else "🔒 Make private", "pub", on(not db.get("public", False)))],
         [btn("▶️ Resume entries" if p else "⏸ Pause entries", "pause", on(p))],
-        [btn("💹 Exchange trading", "live", "danger"), btn("💾 Backup", "backup", "success")], [BACK]))
+        [btn("💹 Exchange trading", "live", "primary"), btn("💾 Backup", "backup", "success")], [BACK]))
 
 
 async def flip(ctx, u, key):
@@ -324,6 +358,7 @@ async def flip(ctx, u, key):
 
 
 async def coins(ctx, u, page="0"):
+    await pad(ctx, u, "coins")
     ask(u["id"], "")
     page, size = int(page), 16
     cs = db.rows("SELECT * FROM coins ORDER BY pos")
@@ -353,6 +388,7 @@ async def coin(ctx, u, sym, act=None):
 
 
 async def coinadd(ctx, u, *_):
+    await pad(ctx, u, "input")
     ask(u["id"], "coin")
     await show(ctx, "➕ <b>Add coins</b>\n\nSend one or more names, for example:\n<code>ETH AVAX SUI</code>\n\n"
                "Each one is checked on BingX first.", kb([btn("⬅️ Coins", "coins:0")]))
@@ -379,6 +415,7 @@ async def add_coins(ctx, u, text):
 
 
 async def users(ctx, u, page="0"):
+    await pad(ctx, u, "back")
     page, size = int(page), 10
     us = db.rows("SELECT * FROM users WHERE id<>? ORDER BY created DESC LIMIT ? OFFSET ?", OWNER, size + 1, page * size)
     b = [[btn(f"{'🚫' if x['status'] == 'banned' else '✅' if allowed(x) else '⏳'} {(x['name'] or str(x['id']))[:28]}", f"user:{x['id']}",
@@ -406,6 +443,7 @@ async def user_(ctx, u, uid, act=None):
 
 
 async def channel(ctx, u, act=None):
+    await pad(ctx, u, "chan")
     ask(u["id"], "chan")
     flags = {"images": ("chan_images", True), "anim": ("chan_anim", True), "pin": ("chan_pin", False), "board": ("board", True)}
     if act in flags:
@@ -457,6 +495,7 @@ async def connect_channel(ctx, u, ref):
 
 
 async def broadcast(ctx, u, *_):
+    await pad(ctx, u, "input")
     ask(u["id"], "bc")
     await show(ctx, "📣 <b>Broadcast</b>\n\nSend the message now. Text, photo, video, GIF, voice and files all work, with formatting.\n\n"
                "You will see a preview before anything is sent.", kb([btn("✖️ Cancel", "adm", "danger")]))
@@ -497,9 +536,10 @@ async def bcgo(ctx, u, target):
 
 
 async def live_menu(ctx, u, act=None):
+    await pad(ctx, u, "live")
     ask(u["id"], "")
     c = live.cfg()
-    step = {"risk": (0.25, 0.5, 1.0), "lev": (3, 5, 10, 20), "max_open": (1, 2, 3, 4, 6), "day_stop": (2.0, 3.0, 5.0)}
+    step = {"risk": (0.25, 0.5, 1.0), "lev": (1, 2, 3, 5, 10, 20), "max_open": (1, 2, 3, 4, 6), "day_stop": (2.0, 3.0, 5.0)}
     note = ""
     if act in step:
         v = step[act]
@@ -510,7 +550,7 @@ async def live_menu(ctx, u, act=None):
         db.put("live", c)
     elif act in ("demo", "real"):
         if not (bingx.KEY and bingx.SECRET):
-            note = "Add BINGX_API_KEY and BINGX_API_SECRET in Railway Variables first."
+            note = "Add your BingX API key first. Tap 🔑 API keys."
         elif act == "real" and not live.real_allowed():
             note = "Real trading is locked. Set ALLOW_REAL_TRADING=yes in Railway Variables to unlock it."
         else:
@@ -545,15 +585,142 @@ async def live_menu(ctx, u, act=None):
         except bingx.BxError as e:
             bal_ = f"\nBalance unavailable: {esc(str(e)[:80])}"
     n = db.one("SELECT COUNT(*) n FROM trades WHERE mode IN ('demo','real') AND status='open'")["n"]
-    mode_btn = lambda m, name: btn(("● " if c["mode"] == m else "") + name, f"live:{m}", {"off": "danger", "demo": "primary", "real": "success"}[m])
-    await show(ctx, f"💹 <b>Exchange trading</b>\n\nMode  <b>{c['mode'].upper()}</b>{bal_}\nOpen positions  <b>{n}</b>\n"
-               f"API keys  {'✅ added' if bingx.KEY and bingx.SECRET else '➖ not added'}\n\n"
+    mode_btn = lambda m, name: btn(f"✅ {name} (now)" if c["mode"] == m else name, f"live:{m}", "success" if c["mode"] == m else None)
+    await show(ctx, f"💹 <b>Exchange trading</b>\n\nNow  <b>{mode_text()}</b>{bal_}\nOpen positions  <b>{n}</b>\n"
+               f"API keys  {'✅ ' + keys.source() if bingx.KEY and bingx.SECRET else '➖ not added'}\n\n"
                "DEMO sends real orders to BingX using virtual VST money. Test that before REAL.\nOFF stops new entries. Open positions are still managed."
                + (f"\n\n⚠️ {note}" if note else ""),
                kb([mode_btn("off", "OFF"), mode_btn("demo", "DEMO"), mode_btn("real", "REAL")],
                   [btn(f"Risk {c['risk']:g}%", "live:risk"), btn(f"Leverage {c['lev']}x", "live:lev")],
                   [btn(f"Max open {c['max_open']}", "live:max_open"), btn(f"Daily stop {c['day_stop']:g}%", "live:day_stop")],
+                  [btn("🔌 Test BingX connection", "api", "primary"), btn("🔑 API keys", "keys", "primary")],
                   [btn("🧯 Close all positions", "live:close", "danger")] if n else [], [ADMIN]))
+
+
+KEY_HELP = {100413: "API key is wrong, expired or deleted", 100419: "this server's IP is not in the key's whitelist",
+            100001: "API secret is wrong", 100421: "clock mismatch", 100412: "signature missing"}
+
+
+async def api_test(ctx, u, *_):
+    """Read-only checks. No order is sent and no setting is changed."""
+    await animate(ctx, "🔌 <b>Testing BingX</b>")
+    out, good = [], True
+
+    def fail(name, e):
+        out.append(f"❌ <b>{name}</b>\n{KEY_HELP.get(e.code) or esc(str(e)[:120])}")
+    t = time.time()
+    try:
+        c = await bingx.klines("BTC-USDT", limit=2)
+        out.append(f"✅ <b>Live prices</b>\nBTC {render.price(c[-1]['c'])}, answered in {int((time.time() - t) * 1000)} ms")
+    except (bingx.BxError, IndexError) as e:
+        fail("Live prices", e if isinstance(e, bingx.BxError) else bingx.BxError(-1, "no candles returned"))
+        good = False
+    if not (bingx.KEY and bingx.SECRET):
+        out.append("➖ <b>API keys</b>\nNot added. Paper trading does not need them.")
+        good = False
+    else:
+        try:
+            await bingx.sync_time()
+            p = await bingx.signed("real", "GET", "/openApi/v1/account/apiRestrictions")
+            yes = lambda k: str(p.get(k)).lower() == "true"
+            out.append("✅ <b>API key accepted</b>")
+            out.append("✅ <b>Futures permission</b>\nON" if yes("enableFutures") else
+                       "❌ <b>Futures permission</b>\nOFF. Turn on Perpetual Futures Trading for this key.")
+            good = good and yes("enableFutures")
+            if yes("enableWithdrawals"):
+                out.append("🚨 <b>Withdraw permission is ON</b>\nTurn it off in BingX. The bot never needs it.")
+        except bingx.BxError as e:
+            fail("API key", e)
+            good = False
+        for m, name, unit in (("demo", "Demo account", "VST"), ("real", "Real futures account", "USDT")):
+            try:
+                a = await bingx.account(m)
+                out.append(f"✅ <b>{name}</b>\nBalance {a['balance']:,.2f} {unit}")
+            except bingx.BxError as e:
+                fail(name, e)
+                good = good and m != "demo"
+    end = "Ready for DEMO." if good else "DEMO is not ready yet." if bingx.KEY else ""
+    await show(ctx, "🔌 <b>BingX connection test</b>\n\n" + "\n\n".join(out) + f"\n\n{end}\nExchange trading: <b>{mode_text()}</b>\n"
+               f"<i>Checked {render.when(db.now_ms())}. No order was sent.</i>",
+               kb([btn("🔄 Test again", "api", "primary"), btn("⬅️ Exchange", "live")]))
+
+
+PENDING = {}                # the API key is held in memory only while the secret is being asked for
+
+
+def exchange_busy():
+    return bool(db.one("SELECT 1 x FROM trades WHERE mode IN ('demo','real') AND status IN ('open','pending')"))
+
+
+async def keys_menu(ctx, u, act=None):
+    PENDING.pop("key", None)
+    ask(u["id"], "")
+    if act in ("add", "del", "del!") and exchange_busy():
+        await pad(ctx, u, "live")
+        return await show(ctx, "Close all exchange positions before changing the API keys.", kb([btn("⬅️ Exchange", "live")]))
+    if act == "add":
+        await pad(ctx, u, "keys")
+        ask(u["id"], "key")
+        return await show(ctx, "🔑 <b>Step 1 of 2</b>\n\nPaste your BingX <b>API Key</b>.\n\n"
+                          "Use a key with only <b>Read</b> and <b>Perpetual Futures Trading</b>. A key that can withdraw is refused.\n\n"
+                          "<i>I delete your message right after reading it.</i>", kb([btn("✖️ Cancel", "live", "danger")]))
+    if act == "del":
+        return await show(ctx, "Remove the BingX keys saved in this bot? Exchange trading will be turned OFF.",
+                          kb([btn("🗑 Remove keys", "keys:del!", "danger"), btn("✖️ Cancel", "keys")]))
+    if act == "del!":
+        keys.remove()
+        db.put("live", {**live.cfg(), "mode": "off"})
+    await pad(ctx, u, "live")
+    have = f"✅ {keys.source()}, ending in <code>{esc(bingx.KEY[-4:])}</code>" if bingx.KEY else "➖ not added"
+    await show(ctx, f"🔑 <b>BingX API keys</b>\n\nStatus: {have}\n\nSaved keys are encrypted on your server and are not included in backups. "
+               "If you change the bot token, add them again.",
+               kb([btn("🔑 Replace keys" if bingx.KEY else "➕ Add keys", "keys:add", "success")],
+                  [btn("🗑 Remove keys", "keys:del", "danger")] if db.get("api") else [], [btn("🔌 Test", "api", "primary"), btn("⬅️ Exchange", "live")]))
+
+
+async def take_key(ctx, u, m, text):
+    """Reads a pasted key or secret, deletes the message, checks the pair with BingX, then saves it."""
+    try:
+        await tg.call("deleteMessage", chat_id=ctx["chat"], message_id=m["message_id"])
+    except tg.TgError:
+        await tg.send(ctx["chat"], "⚠️ I could not delete your message. Please delete it yourself now.")
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{20,200}", text):
+        return await show(ctx, "That does not look like a BingX key. Copy it again without spaces and paste it here.", kb([btn("✖️ Cancel", "live", "danger")]))
+    if u["state"] == "key" or "key" not in PENDING:
+        if u["state"] == "secret":                      # the bot restarted between the two steps
+            return await keys_menu(ctx, u, "add")
+        PENDING["key"] = text
+        ask(u["id"], "secret")
+        return await show(ctx, "🔑 <b>Step 2 of 2</b>\n\nNow paste your BingX <b>Secret Key</b>.\n\n<i>I delete this message too.</i>",
+                          kb([btn("✖️ Cancel", "live", "danger")]))
+    key = PENDING.pop("key")
+    ask(u["id"], "")
+    if exchange_busy():
+        return await keys_menu(ctx, u, "add")
+    async with live.lock:
+        old = bingx.KEY, bingx.SECRET
+        bingx.KEY, bingx.SECRET = key, text
+        problem = ""
+        try:
+            await bingx.sync_time()
+            p = await bingx.signed("real", "GET", "/openApi/v1/account/apiRestrictions")
+            yes = lambda k: str(p.get(k)).lower() == "true"
+            if yes("enableWithdrawals"):
+                problem = "This key can <b>withdraw</b> money. Turn that permission off in BingX, then add it again."
+            elif not yes("enableFutures"):
+                problem = "This key has no <b>Perpetual Futures Trading</b> permission. Turn it on in BingX, then add it again."
+        except bingx.BxError as e:
+            problem = KEY_HELP.get(e.code) or f"BingX did not accept the check: {esc(str(e)[:120])}"
+        if problem:
+            bingx.KEY, bingx.SECRET = old
+        else:
+            keys.save(key, text)
+            db.put("live", {**live.cfg(), "mode": "off"})
+    if problem:
+        await pad(ctx, u, "live")
+        return await show(ctx, f"❌ <b>Keys not saved</b>\n\n{problem}", kb([btn("🔑 Try again", "keys:add", "primary"), btn("⬅️ Exchange", "live")]))
+    await pad(ctx, u, "live")
+    await api_test(ctx, u)
 
 
 async def send_backup(chat=None):
@@ -577,7 +744,7 @@ async def restore(ctx, u, *_):
     async with tg.session.get(f"{tg.BASE}/file/bot{tg.TOKEN}/{f['file_path']}") as r:
         data = await r.read()
     async with engine.lock, live.lock:
-        keep = {k: db.get(k) for k in ("offset", "bot_id")}
+        keep = {k: db.get(k) for k in ("offset", "bot_id", "api")}
         try:
             db.restore(data)
         except ValueError as e:
@@ -586,6 +753,7 @@ async def restore(ctx, u, *_):
         for k, v in {**keep, "owner": OWNER, "live": {**live.cfg(), "mode": "off"}}.items():
             db.put(k, v)
         ensure_user(OWNER, "Owner")
+        db.run("DELETE FROM kv WHERE k LIKE 'ui:%'")
     await show(ctx, "✅ Backup restored. Exchange trading is OFF.", kb([ADMIN]))
 
 
@@ -594,7 +762,7 @@ async def restore(ctx, u, *_):
 USER = {"home": home, "open": open_trades, "hist": history, "stats": stats, "radar": radar, "rules": rules, "set": settings,
         "tog": toggle, "bal": bal, "balok": balok, "reset": reset, "resetgo": resetgo, "lev": lev, "mult": mult, "csv": send_csv}
 OWNER_ONLY = {"adm": admin, "coins": coins, "coin": coin, "coinadd": coinadd, "users": users, "user": user_, "chan": channel,
-              "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu, "bcgo": bcgo, "live": live_menu, "backup": backup_btn,
+              "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu, "bcgo": bcgo, "live": live_menu, "backup": backup_btn, "api": api_test, "keys": keys_menu,
               "restore": restore, "pub": lambda c, u, *_: flip(c, u, "public"), "pause": lambda c, u, *_: flip(c, u, "paused")}
 
 
@@ -615,7 +783,8 @@ async def on_button(q):
     asyncio.create_task(quiet(tg.call("answerCallbackQuery", callback_query_id=q["id"])))
     if not msg or msg["chat"]["type"] != "private":
         return
-    ctx = {"chat": msg["chat"]["id"], "mid": msg["message_id"] if "text" in msg else None}
+    ctx = {"chat": msg["chat"]["id"], "mid": msg["message_id"] if "text" in msg else None,
+           "photo": msg["message_id"] if "photo" in msg else None}
     u = ensure_user(who["id"], who.get("first_name", ""))
     name, *args = q.get("data", "").split(":")
     if name == "request" and u["status"] == "ok" and not allowed(u):
@@ -640,8 +809,21 @@ async def on_message(m):
     if not allowed(u):
         return await gate(ctx, u)
     text = (m.get("text") or "").strip()
+    if u["state"] in ("key", "secret") and is_owner(uid) and text and not text.startswith("/") and not pads.find(text, u, True):
+        ctx["mid"] = db.get(f"ui:{uid}", {}).get("menu")
+        return await take_key(ctx, u, m, text)
+    action = pads.find(text, u, is_owner(uid)) if text else None
+    if action:                                          # a keypad tap works like the matching menu button
+        await quiet(tg.call("deleteMessage", chat_id=ctx["chat"], message_id=m["message_id"]))
+        ctx["drop"] = db.get(f"ui:{uid}", {}).get("menu")
+        name, *args = action.split(":")
+        fn = USER.get(name) or (OWNER_ONLY.get(name) if is_owner(uid) else None)
+        return await fn(ctx, db.user(uid), *args)
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
     menu = {"/start": home, "/menu": home, "/trades": open_trades, "/stats": stats, "/market": radar, "/settings": settings}
+    if cmd in ("/start", "/menu"):                      # bring the keypad back even if the chat was cleared
+        ui = db.get(f"ui:{uid}", {})
+        db.put(f"ui:{uid}", {k: v for k, v in ui.items() if k != "sig"})
     if cmd == "/start":
         w = await tg.send(ctx["chat"], "⚡")
         ctx["mid"] = w["message_id"]
@@ -754,6 +936,11 @@ async def main():
     db.connect()
     db.put("owner", OWNER)
     ensure_user(OWNER, "Owner")
+    if not db.get("lev_1x_done"):                       # one time only: owner asked for 1x leverage
+        with db.tx():
+            db.set_user(OWNER, leverage=1)
+            db.put("live", {**live.cfg(), "lev": 1})
+            db.put("lev_1x_done", True)
     async with aiohttp.ClientSession(trust_env=True) as s:
         tg.session = bingx.session = s
         while True:
@@ -768,6 +955,8 @@ async def main():
         await quiet(tg.call("deleteWebhook"))
         await quiet(tg.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in (
             ("menu", "Main menu"), ("trades", "Open trades"), ("stats", "Results"), ("market", "Live market"), ("settings", "Settings"))]))
+        if not keys.load():
+            db.queue({"k": "text", "chat": OWNER, "text": "⚠️ The saved BingX keys cannot be opened, because the bot token changed. Add them again in 🔑 API keys."})
         if bingx.KEY:
             try:
                 await bingx.sync_time()
