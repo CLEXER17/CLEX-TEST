@@ -47,8 +47,8 @@ def caption(t, kind, chan):
     P, long = render.price, t["side"] == "LONG"
     head = f"{'🟢' if long else '🔴'} <b>{t['symbol']} {t['side']}</b>  ·  {render.label(t)}"
     if kind == "entry":
-        s = (f"{head}\n\nEntry  <code>{P(t['entry'])}</code>\nTP       <code>{P(t['tp'])}</code>\n"
-             f"SL       <code>{P(t['sl'])}</code>\nCloses after 4 hours if neither is hit")
+        s = (f"{head}\n\nEntry: <code>{P(t['entry'])}</code>\nTP: <code>{P(t['tp'])}</code>\n"
+             f"SL: <code>{P(t['sl'])}</code>\nCloses after 4 hours if neither is hit")
         if not chan:
             s += (f"\n\nPosition ${t['notional']:,.2f} at {t['lev']}x\nMargin ${t['margin']:,.2f}  ·  "
                   f"Risk ${t['risk']:,.2f}")
@@ -58,7 +58,7 @@ def caption(t, kind, chan):
         icon = "✅" if t["net"] > 0 else "❌"
         why = {"TP": "Take profit hit", "SL": "Stop loss hit", "TIME": "Closed after 4 hours",
                "MANUAL": "Closed manually"}.get(t["reason"], t["reason"])
-        s = f"{icon} <b>{t['symbol']} {t['side']}</b>  ·  {why}\n\nExit  <code>{P(t['exit'])}</code>\n"
+        s = f"{icon} <b>{t['symbol']} {t['side']}</b>  ·  {why}\n\nExit: <code>{P(t['exit'])}</code>\n"
         s += f"Result  <b>{t['r']:+.2f}R</b>" + (f"  ·  {t['pct']:+.2f}% of account" if t["pct"] is not None else "")
         if not chan:
             s += f"\nNet  <b>{money(t['net'])}</b> after fees"
