@@ -117,6 +117,8 @@ def backup():
     dst = sqlite3.connect(p)
     with dst:
         con.backup(dst)
+        dst.execute("DELETE FROM kv WHERE k='api'")    # BingX keys never leave the server
+    dst.execute("VACUUM")
     dst.close()
     with open(p, "rb") as f:
         data = f.read()
