@@ -247,6 +247,7 @@ async def settings(ctx, u, *_):
                   [btn("📐 Position size", "mult", "primary")],
                   [t("🔔 Alerts", "alerts"), t("🖼 Images", "images")],
                   [t("🎬 Animation", "anim"), t("📌 Pin trades", "pin")],
+                  [btn(f"⌨️ Keypad: {'OFF' if pads.hidden(u['id']) else 'ON'}", "keypad:set", on(not pads.hidden(u["id"])))],
                   [btn("♻️ Reset paper account", "reset", "danger")], [BACK]))
 
 
@@ -254,6 +255,15 @@ async def toggle(ctx, u, key, back):
     if key in ("alerts", "images", "anim", "pin", "trading"):
         db.set_user(u["id"], **{key: 0 if u[key] else 1})
     await (home if back == "home" else settings)(ctx, db.user(u["id"]))
+
+
+async def keypad(ctx, u, back="home"):
+    """Hide or show the keypad under the chat box. The choice is remembered."""
+    if pads.hidden(u["id"]):
+        db.put(f"nopad:{u['id']}", False)
+    else:
+        await pads.hide(ctx, u["id"])
+    await (settings if back == "set" else home)(ctx, u)
 
 
 async def bal(ctx, u, *_):
@@ -760,7 +770,7 @@ async def restore(ctx, u, *_):
 # ---------------------------------------------------------------- routing
 
 USER = {"home": home, "open": open_trades, "hist": history, "stats": stats, "radar": radar, "rules": rules, "set": settings,
-        "tog": toggle, "bal": bal, "balok": balok, "reset": reset, "resetgo": resetgo, "lev": lev, "mult": mult, "csv": send_csv}
+        "tog": toggle, "bal": bal, "balok": balok, "reset": reset, "resetgo": resetgo, "lev": lev, "mult": mult, "csv": send_csv, "keypad": keypad}
 OWNER_ONLY = {"adm": admin, "coins": coins, "coin": coin, "coinadd": coinadd, "users": users, "user": user_, "chan": channel,
               "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu, "bcgo": bcgo, "live": live_menu, "backup": backup_btn, "api": api_test, "keys": keys_menu,
               "restore": restore, "pub": lambda c, u, *_: flip(c, u, "public"), "pause": lambda c, u, *_: flip(c, u, "paused")}
@@ -820,7 +830,7 @@ async def on_message(m):
         fn = USER.get(name) or (OWNER_ONLY.get(name) if is_owner(uid) else None)
         return await fn(ctx, db.user(uid), *args)
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
-    menu = {"/start": home, "/menu": home, "/trades": open_trades, "/stats": stats, "/market": radar, "/settings": settings}
+    menu = {"/start": home, "/menu": home, "/trades": open_trades, "/stats": stats, "/market": radar, "/settings": settings, "/keypad": keypad}
     if cmd in ("/start", "/menu"):                      # bring the keypad back even if the chat was cleared
         ui = db.get(f"ui:{uid}", {})
         db.put(f"ui:{uid}", {k: v for k, v in ui.items() if k != "sig"})
@@ -954,7 +964,7 @@ async def main():
         db.put("bot_id", me["id"])
         await quiet(tg.call("deleteWebhook"))
         await quiet(tg.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in (
-            ("menu", "Main menu"), ("trades", "Open trades"), ("stats", "Results"), ("market", "Live market"), ("settings", "Settings"))]))
+            ("menu", "Main menu"), ("trades", "Open trades"), ("stats", "Results"), ("market", "Live market"), ("settings", "Settings"), ("keypad", "Hide or show the keypad"))]))
         if not keys.load():
             db.queue({"k": "text", "chat": OWNER, "text": "⚠️ The saved BingX keys cannot be opened, because the bot token changed. Add them again in 🔑 API keys."})
         if bingx.KEY:
