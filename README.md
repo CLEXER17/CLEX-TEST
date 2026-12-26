@@ -1,0 +1,66 @@
+# CLEXER S12 Bot
+
+Paper trades the S12 strategy on live BingX prices, from Telegram. Exchange trading is included but off.
+
+## 1. Create the bot
+1. In Telegram, open **@BotFather**, send `/newbot`, and copy the token.
+2. Open **@userinfobot** and copy your numeric ID.
+
+Use a new bot. Two programs cannot share one token.
+
+## 2. Put the code on GitHub (Termux)
+Create an empty **private** repo named `clexer-s12` on GitHub, then:
+
+```bash
+termux-setup-storage
+pkg install -y git unzip
+cd ~ && unzip ~/storage/downloads/clexer-s12.zip && cd clexer-s12
+git init -b main && git add . && git commit -m "CLEXER S12 bot"
+git remote add origin https://github.com/CLEXER17/clexer-s12.git
+git push -u origin main
+```
+
+If git asks who you are, run `git config --global user.name "CLEXER"` and
+`git config --global user.email "your-email"`, then repeat the commit.
+
+## 3. Deploy on Railway
+1. **New Project > Deploy from GitHub repo** and choose `clexer-s12`.
+2. Add a **Volume** to the service with mount path `/data`. This is what keeps your data on redeploy.
+3. In **Variables**, add:
+
+| Variable | Value |
+|---|---|
+| `BOT_TOKEN` | token from BotFather |
+| `OWNER_ID` | your numeric Telegram ID |
+| `DATA_DIR` | `/data` |
+
+4. In **Settings**, choose the EU West region and keep **1 replica**.
+5. Deploy, then send `/start` to your bot. **Admin** must show `Storage ✅ volume`.
+
+## 4. Connect a channel
+Add the bot as a channel administrator with **Post messages** and **Edit messages**.
+The bot then asks you in private to connect it.
+
+## 5. Exchange trading (later)
+1. Create a BingX API key with futures trading only. **Never enable withdrawals.**
+2. Add `BINGX_API_KEY` and `BINGX_API_SECRET` in Railway Variables. Never send them in Telegram or commit them.
+3. **Admin > Exchange trading > DEMO** uses virtual VST money. Check entries, SL, TP and the 4-hour exit there first.
+4. REAL also needs the variable `ALLOW_REAL_TRADING=yes`, then typing `START REAL` in the bot.
+
+Defaults: 0.5% risk, 2 open positions, 10x isolated, 3% daily loss stop. Only the owner can trade on an exchange.
+
+## Backup
+The bot sends you a database backup every day. To restore, send that `.db` file back to the bot.
+
+## Files
+| File | Job |
+|---|---|
+| `main.py` | menus and start-up |
+| `strategy.py` | S12 rules |
+| `engine.py` | scanner and paper trades |
+| `live.py` | BingX demo and real orders |
+| `render.py` | trade images and replay |
+| `notify.py` | alerts, replies, pins, broadcasts |
+| `db.py`, `bingx.py`, `tg.py` | storage, BingX API, Telegram API |
+
+Fonts in `assets` are Space Grotesk and JetBrains Mono (SIL Open Font License).
