@@ -545,6 +545,28 @@ async def bcgo(ctx, u, target):
     await admin(ctx, u)
 
 
+def cap_text(c):
+    return f"${c['capital']:,.0f}" if c["capital"] else "full balance"
+
+
+async def capital(ctx, u, x=None):
+    """How much of the BingX balance the bot may use for sizing exchange trades."""
+    if x is not None:
+        x = float(x)
+        if x != 0 and not 5 <= x <= 10_000_000:
+            return
+        db.put("live", {**live.cfg(), "capital": x})
+        return await live_menu(ctx, u)
+    await pad(ctx, u, "live")
+    ask(u["id"], "cap")
+    c = live.cfg()
+    b = lambda v, name: btn(name, f"cap:{v}", "success" if c["capital"] == v else "primary")
+    await show(ctx, f"💼 <b>Trading balance</b>\n\nNow  <b>{cap_text(c)}</b>\n\nExchange trades are sized as if the account held this amount. "
+               "If the account holds less, the smaller amount is used.\n\nChoose one, or type an amount from 5. It applies to new trades.",
+               kb([b(v, f"${v:,}") for v in (15, 100, 500)], [b(v, f"${v:,}") for v in (1000, 5000, 10000)],
+                  [btn("⚠️ Use full balance", "cap:0", "danger")], [btn("⬅️ Exchange", "live")]))
+
+
 async def live_menu(ctx, u, act=None):
     await pad(ctx, u, "live")
     ask(u["id"], "")
@@ -573,7 +595,7 @@ async def live_menu(ctx, u, act=None):
                     ask(u["id"], "real")
                     n = db.stats(OWNER)["n"]
                     return await show(ctx, f"🚨 <b>Real money trading</b>\n\nFutures balance  <b>${a['balance']:,.2f}</b>\nRisk per trade  <b>{c['risk']}%</b> "
-                                      f"(${a['balance'] * c['risk'] / 100:,.2f})\nMost trades open  <b>{c['max_open']}</b>\nLeverage  <b>{c['lev']}x isolated</b>\n"
+                                      f"(${live.base(c, a['balance']) * c['risk'] / 100:,.2f})\nTrading balance  <b>{cap_text(c)}</b>\nMost trades open  <b>{c['max_open']}</b>\nLeverage  <b>{c['lev']}x isolated</b>\n"
                                       f"Daily loss stop  <b>{c['day_stop']}%</b>\n\nThe bot will place and close orders by itself, set margin to isolated, and close a position if its stop-loss "
                                       f"cannot be placed. Losses can exceed the planned risk when price gaps.\n\nThis bot has <b>{n} of 200</b> test trades."
                                       "\n\nType <code>START REAL</code> to turn it on.", kb([btn("✖️ Cancel", "live", "danger")]))
@@ -591,7 +613,7 @@ async def live_menu(ctx, u, act=None):
     if c["mode"] != "off":
         try:
             a = await bingx.account(c["mode"])
-            bal_ = f"\nBalance  <b>{a['balance']:,.2f}</b>  ·  free {a['free']:,.2f}"
+            bal_ = f"\nBalance  <b>{a['balance']:,.2f}</b>  ·  free {a['free']:,.2f}\nBot trades with  <b>${live.base(c, a['balance']):,.2f}</b>"
         except bingx.BxError as e:
             bal_ = f"\nBalance unavailable: {esc(str(e)[:80])}"
     n = db.one("SELECT COUNT(*) n FROM trades WHERE mode IN ('demo','real') AND status='open'")["n"]
@@ -601,6 +623,7 @@ async def live_menu(ctx, u, act=None):
                "DEMO sends real orders to BingX using virtual VST money. Test that before REAL.\nOFF stops new entries. Open positions are still managed."
                + (f"\n\n⚠️ {note}" if note else ""),
                kb([mode_btn("off", "OFF"), mode_btn("demo", "DEMO"), mode_btn("real", "REAL")],
+                  [btn(f"💼 Trading balance: {cap_text(c)}", "cap", "primary")],
                   [btn(f"Risk {c['risk']:g}%", "live:risk"), btn(f"Leverage {c['lev']}x", "live:lev")],
                   [btn(f"Max open {c['max_open']}", "live:max_open"), btn(f"Daily stop {c['day_stop']:g}%", "live:day_stop")],
                   [btn("🔌 Test BingX connection", "api", "primary"), btn("🔑 API keys", "keys", "primary")],
@@ -772,7 +795,7 @@ async def restore(ctx, u, *_):
 USER = {"home": home, "open": open_trades, "hist": history, "stats": stats, "radar": radar, "rules": rules, "set": settings,
         "tog": toggle, "bal": bal, "balok": balok, "reset": reset, "resetgo": resetgo, "lev": lev, "mult": mult, "csv": send_csv, "keypad": keypad}
 OWNER_ONLY = {"adm": admin, "coins": coins, "coin": coin, "coinadd": coinadd, "users": users, "user": user_, "chan": channel,
-              "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu, "bcgo": bcgo, "live": live_menu, "backup": backup_btn, "api": api_test, "keys": keys_menu,
+              "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu, "bcgo": bcgo, "live": live_menu, "backup": backup_btn, "api": api_test, "keys": keys_menu, "cap": capital,
               "restore": restore, "pub": lambda c, u, *_: flip(c, u, "public"), "pause": lambda c, u, *_: flip(c, u, "paused")}
 
 
@@ -858,6 +881,11 @@ async def on_message(m):
             return await add_coins(ctx, u, text)
         if st == "chan" and text:
             return await connect_channel(ctx, u, text)
+        if st == "cap":
+            num = re.sub(r"[$,\s]", "", text)
+            if re.fullmatch(r"\d+(\.\d+)?", num) and 5 <= float(num) <= 10_000_000:
+                return await capital(ctx, u, num)
+            return await show(ctx, "Send an amount from 5 to 10,000,000.", kb([btn("⬅️ Exchange", "live")]))
         if st == "real":
             ask(uid, "")
             if text == "START REAL" and live.real_allowed():
