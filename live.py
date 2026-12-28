@@ -75,8 +75,8 @@ async def enter(c, s):
     mode, sym, side = c["mode"], s["symbol"], s["side"]
     acc = await bingx.account(mode)
     money = base(c, acc["balance"])
-    if day_loss_pct(c) >= c["day_stop"]:
-        tell(f"🛑 Daily loss stop ({c['day_stop']}%) reached. {sym} was skipped. New entries resume tomorrow (IST).")
+    if mode == "real" and day_loss_pct(c) >= c["day_stop"]:      # DEMO keeps trading so the test stays complete
+        tell(f"🛑 REAL money daily loss stop ({c['day_stop']}%) reached. {sym} was skipped. New entries resume tomorrow (IST).")
         return 0
     if await bingx.positions(mode, sym):
         tell(f"⚠️ {sym} skipped: your BingX account already has a position in it.")

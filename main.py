@@ -625,7 +625,7 @@ async def live_menu(ctx, u, act=None):
                kb([mode_btn("off", "OFF"), mode_btn("demo", "DEMO"), mode_btn("real", "REAL")],
                   [btn(f"💼 Trading balance: {cap_text(c)}", "cap", "primary")],
                   [btn(f"Risk {c['risk']:g}%", "live:risk"), btn(f"Leverage {c['lev']}x", "live:lev")],
-                  [btn(f"Max open {c['max_open']}", "live:max_open"), btn(f"Daily stop {c['day_stop']:g}%", "live:day_stop")],
+                  [btn(f"Max open {c['max_open']}", "live:max_open"), btn(f"REAL daily stop {c['day_stop']:g}%", "live:day_stop")],
                   [btn("🔌 Test BingX connection", "api", "primary"), btn("🔑 API keys", "keys", "primary")],
                   [btn("🧯 Close all positions", "live:close", "danger")] if n else [], [ADMIN]))
 
