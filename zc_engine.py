@@ -1,14 +1,17 @@
 """CLEXER Zone Confirmation, ported 1:1 from the Pine script. Only the Pine rules, nothing added.
-Settings are the Pine defaults, except SL 1.6 ATR and limits that never expire (owner's choice)."""
+Settings are the Pine defaults, except the owner's choices: SL 1.6 ATR, limits never expire, and trade management:
+at 50% of the way to TP half is closed and the SL moves to entry; at 75% the SL moves to 25% of the way."""
 
 HL, HR, H_DISP, Z_MAX = 2, 1, 1.5, 5            # HTF zone
 LL, LR, LVL_AGE, BACK = 2, 2, 100, 5            # liquidity sweep
 MSS_BARS, DISP, ATR_LEN, FVG_MIN = 20, 1.0, 14, 0.1
 SL_ATR, MIN_RR, FEE = 1.6, 1.5, 0.05            # FEE: cost per side in %
 KEEP = 1000
+MANAGE = True
+PART_AT, LOCK_AT, LOCK_SL = 0.5, 0.75, 0.25
 
 NAMES = {1: "SHORT", -1: "LONG"}
-SWEEP, LIMIT, FILL, TP, SL, CANCEL, FILL_SL = 1, 2, 3, 4, 5, 6, 7
+SWEEP, LIMIT, FILL, TP, SL, CANCEL, FILL_SL, PART, LOCK = range(1, 10)
 
 
 class Series:
@@ -131,7 +134,7 @@ def place(s, b):
 
 
 def step(s, b, zone):
-    """One closed candle for one side. Returns (event, details) or None."""
+    """One closed candle for one side. Returns a list of (event, details)."""
     g, n, at = s["g"], b.n, b.value()
     o, h, l, c = b.O(g, 0), b.H(g, 0), b.L(g, 0), b.C(g, 0)
     if zone and zone["t"] != s["last"]:
@@ -171,7 +174,7 @@ def step(s, b, zone):
         elif n - at_bar > LVL_AGE:
             s["lv"].pop(i)
 
-    ev, why, out = 0, "", None
+    ev, why, out, extra = 0, "", None, []
     snap = lambda: dict(side=NAMES[g], entry=g * s["en"], sl=g * s["sl"], tp=g * s["tp"], rr=s["rr"], strength=score(s["z"]),
                         placed=s["ordT"])
     if s["st"] == 3 and s["ord"] and h >= s["swH"]:                        # the limit was already resting
@@ -182,7 +185,7 @@ def step(s, b, zone):
             ev, why, out = CANCEL, "price opened beyond the SL", snap()
             reset(s)
         else:
-            s.update(enT=b.last, st=4, cnt=n)
+            s.update(enT=b.last, st=4, cnt=n, cur=s["sl"], stage=0)
             s["z"]["used"] = True
             ev, out = FILL, snap()
     if 1 <= s["st"] <= 3 and not s["z"]["live"]:
@@ -190,10 +193,24 @@ def step(s, b, zone):
             ev, why, out = CANCEL, "the zone is no longer valid", snap()
         reset(s)
     if s["st"] == 4:                                                       # on the fill candle only the SL counts
-        is_sl = h >= s["sl"]
-        is_tp = l <= s["tp"] and not is_sl and n > s["cnt"]
-        if is_sl or is_tp:
-            out = snap()
+        cur, stage = s.get("cur") or s["sl"], s.get("stage", 0)
+        way = lambda f: s["en"] - f * (s["en"] - s["tp"])                  # price at part f of the way to TP
+        stop, is_tp = h >= cur, False
+        if not stop and n > s["cnt"]:
+            if MANAGE and stage < 1 and l <= way(PART_AT):
+                stage, cur = 1, s["en"]
+                extra.append((PART, dict(snap(), price=g * way(PART_AT), cur=g * cur)))
+            if MANAGE and stage < 2 and l <= way(LOCK_AT):
+                stage, cur = 2, way(LOCK_SL)
+                extra.append((LOCK, dict(snap(), price=g * way(LOCK_AT), cur=g * cur)))
+            is_tp = l <= s["tp"]
+            stop = not is_tp and stage > s.get("stage", 0) and c >= cur    # came all the way back in the same candle
+        s["cur"], s["stage"] = cur, stage
+        if stop or is_tp:
+            px = s["tp"] if is_tp else cur
+            rest = (s["en"] - px) / (s["sl"] - s["en"])
+            r = rest if stage == 0 else 0.5 * PART_AT * s["rr"] + 0.5 * rest
+            out = dict(snap(), exit=g * px, stage=stage, r=r)
             ev = TP if is_tp else FILL_SL if ev == FILL else SL
             reset(s)
     if s["st"] <= 1 and ev == 0 and hit:
@@ -251,7 +268,7 @@ def step(s, b, zone):
                 reset(s)
         elif n - s["cnt"] > MSS_BARS:
             reset(s)
-    return (ev, dict(out, t=b.last, why=why)) if out else None
+    return [(k, dict(x, t=b.last)) for k, x in extra] + ([(ev, dict(out, t=b.last, why=why))] if out else [])
 
 
 class Engine:
@@ -286,7 +303,5 @@ class Engine:
                 k += 1
             self.b.push(x)
             for s, h in zip(self.sides, self.htf):
-                e = step(s, self.b, h["z"])
-                if e:
-                    out.append(e)
+                out += step(s, self.b, h["z"])
         return out

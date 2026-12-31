@@ -102,7 +102,8 @@ def card(t, candles, closed=False, shown=None):
     if done:
         win = t["net"] > 0
         col = UP if win else DOWN
-        head = {"TP": "Take profit hit", "SL": "Stop loss hit", "TIME": "Closed after 4 hours"}.get(
+        head = {"TP": "Take profit hit", "SL": "Stop loss hit", "TIME": "Closed after 4 hours",
+                "BE": "Half booked, rest at entry", "LOCK": "Closed at the profit SL"}.get(
             t["reason"], "Closed")
         d.text((56, 812), head, font=font("medium", 36), fill=MUTE, anchor="lm")
         d.text((52, 900), f"{t['r']:+.2f}R", font=font("bold", 118), fill=col, anchor="lm")

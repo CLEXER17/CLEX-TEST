@@ -55,7 +55,10 @@ To check your keys, use **Admin > Exchange trading > Test BingX connection**. It
 
 ## Zone Confirmation (paper)
 Runs the CLEXER Zone Confirmation Pine rules on about 140 BingX coins, separate from S12. Open **Zone signals** in the bot.
-SL is 1.6 ATR and limits never expire by time. Margin, leverage, timeframes, coins and alerts are in **Zone settings**.
+SL is 1.6 ATR and limits never expire by time.
+At 50% of the way to TP half is closed and the SL moves to entry. At 75% the SL moves to 25% of the way.
+A coin is traded on one timeframe at a time; the other timeframe sends a signal only.
+With Exchange trading on DEMO, limits are also placed on the BingX demo account. This strategy never sends real-money orders. Margin, leverage, timeframes, coins and alerts are in **Zone settings**.
 
 ## Backup
 The bot sends you a database backup every day. To restore, send that `.db` file back to the bot.
@@ -72,6 +75,7 @@ The bot sends you a database backup every day. To restore, send that `.db` file 
 | `pads.py` | keypad for each section |
 | `keys.py` | encrypted BingX keys |
 | `zc_engine.py` | Zone Confirmation rules, same as the Pine script |
+| `zc_live.py` | BingX demo orders for the zone strategy |
 | `zc.py`, `zc_ui.py` | zone scanner, paper trades and screens |
 | `db.py`, `bingx.py`, `tg.py` | storage, BingX API, Telegram API |
 

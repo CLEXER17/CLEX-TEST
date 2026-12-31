@@ -22,6 +22,7 @@ import render
 import strategy as S
 import tg
 import zc
+import zc_live
 import zc_ui
 from notify import esc, money
 from tg import btn, kb
@@ -94,6 +95,10 @@ def ask(uid, state):
 
 # ---------------------------------------------------------------- user screens
 
+def s12_on(u):
+    return bool(u["trading"]) and not db.get("paused", False)
+
+
 async def home(ctx, u, *_):
     await pad(ctx, u, "main")
     ask(u["id"], "")
@@ -104,18 +109,17 @@ async def home(ctx, u, *_):
             f"Balance  <b>${u['balance']:,.2f}</b>  ({ret:+.2f}%)\n"
             f"Open  <b>{n}</b>   ·   Closed  <b>{s['n']} / 200</b>\n"
             f"Leverage  <b>{u['leverage']}x</b>   ·   Size  <b>{u['mult']:g}x</b>\n"
-            f"Paper trading  <b>{'ON' if u['trading'] else 'OFF'}</b>")
+            f"S12 paper trading  <b>{'ON' if s12_on(u) else 'STOPPED'}</b>")
     if is_owner(u["id"]):
         text += f"\nExchange trading  <b>{mode_text()}</b>"
     if db.get("paused", False):
-        text += "\n\n⏸ New entries are paused by the admin."
+        text += "\n\n⏹ S12 is stopped. 🎯 Zone signals runs separately."
     await show(ctx, text, kb(
         [btn("📈 Open trades", "open", "primary"), btn("📊 Stats", "stats", "primary")],
         [btn("🛰 Market now", "radar", "primary"), btn("📜 History", "hist:0", "primary")],
         [btn("🎯 Zone signals", "zc", "success"), btn("⏳ Limit orders", "zcl:0", "success")],
         [btn("⚙️ Settings", "set"), btn("📘 Strategy", "rules")],
-        [btn("⏹ Stop paper trading" if u["trading"] else "▶️ Start paper trading", "tog:trading:home",
-             "danger" if u["trading"] else "success")],
+        [btn("⏹ Stop S12" if s12_on(u) else "▶️ Start S12", "tog:trading:home", "danger" if s12_on(u) else "success")],
         [btn("👑 Admin", "adm", "success")] if is_owner(u["id"]) else []))
 
 
@@ -255,7 +259,12 @@ async def settings(ctx, u, *_):
 
 
 async def toggle(ctx, u, key, back):
-    if key in ("alerts", "images", "anim", "pin", "trading"):
+    if key == "trading" and is_owner(u["id"]):          # the owner's button starts or stops S12 for everyone
+        start = not s12_on(u)
+        db.put("paused", not start)
+        if start:
+            db.set_user(u["id"], trading=1)
+    elif key in ("alerts", "images", "anim", "pin", "trading"):
         db.set_user(u["id"], **{key: 0 if u[key] else 1})
     await (home if back == "home" else settings)(ctx, db.user(u["id"]))
 
@@ -361,7 +370,7 @@ async def admin(ctx, u, *_):
         [btn("🪙 Coins", "coins:0", "primary"), btn("👥 Users", "users:0", "primary")],
         [btn("📢 Channel", "chan", "primary"), btn("📣 Broadcast", "bc", "primary")],
         [btn("🔓 Make public" if not db.get("public", False) else "🔒 Make private", "pub", on(not db.get("public", False)))],
-        [btn("▶️ Resume entries" if p else "⏸ Pause entries", "pause", on(p))],
+        [btn("▶️ Start S12" if p else "⏹ Stop S12", "pause", on(p))],
         [btn("💹 Exchange trading", "live", "primary"), btn("💾 Backup", "backup", "success")], [BACK]))
 
 
@@ -609,7 +618,7 @@ async def live_menu(ctx, u, act=None):
                           kb([btn("✅ Close all", "live:close!", "danger"), btn("✖️ Cancel", "live")]))
     elif act == "close!":
         try:
-            note = f"Close sent for {await live.close_all()} position(s). Results follow in a moment."
+            note = f"Close sent for {await live.close_all() + await zc_live.close_all()} position(s). Resting zone limits are cancelled. Results follow in a moment."
         except bingx.BxError as e:
             note = f"BingX error: {esc(str(e)[:150])}. Check your positions on BingX."
     bal_ = ""
@@ -619,7 +628,7 @@ async def live_menu(ctx, u, act=None):
             bal_ = f"\nBalance  <b>{a['balance']:,.2f}</b>  ·  free {a['free']:,.2f}\nBot trades with  <b>${live.base(c, a['balance']):,.2f}</b>"
         except bingx.BxError as e:
             bal_ = f"\nBalance unavailable: {esc(str(e)[:80])}"
-    n = db.one("SELECT COUNT(*) n FROM trades WHERE mode IN ('demo','real') AND status='open'")["n"]
+    n = db.one("SELECT COUNT(*) n FROM trades WHERE mode IN ('demo','real') AND status='open'")["n"] + len(zc_live.active("open"))
     mode_btn = lambda m, name: btn(f"✅ {name} (now)" if c["mode"] == m else name, f"live:{m}", "success" if c["mode"] == m else None)
     await show(ctx, f"💹 <b>Exchange trading</b>\n\nNow  <b>{mode_text()}</b>{bal_}\nOpen positions  <b>{n}</b>\n"
                f"API keys  {'✅ ' + keys.source() if bingx.KEY and bingx.SECRET else '➖ not added'}\n\n"
@@ -685,7 +694,7 @@ PENDING = {}                # the API key is held in memory only while the secre
 
 
 def exchange_busy():
-    return bool(db.one("SELECT 1 x FROM trades WHERE mode IN ('demo','real') AND status IN ('open','pending')"))
+    return bool(db.one("SELECT 1 x FROM trades WHERE mode IN ('demo','real') AND status IN ('open','pending')") or zc_live.active("rest", "open"))
 
 
 async def keys_menu(ctx, u, act=None):
@@ -693,7 +702,7 @@ async def keys_menu(ctx, u, act=None):
     ask(u["id"], "")
     if act in ("add", "del", "del!") and exchange_busy():
         await pad(ctx, u, "live")
-        return await show(ctx, "Close all exchange positions before changing the API keys.", kb([btn("⬅️ Exchange", "live")]))
+        return await show(ctx, "Turn Exchange trading OFF, wait a minute and close all exchange positions before changing the API keys.", kb([btn("⬅️ Exchange", "live")]))
     if act == "add":
         await pad(ctx, u, "keys")
         ask(u["id"], "key")
@@ -774,12 +783,12 @@ async def restore(ctx, u, *_):
     if not st.startswith("restore:"):
         return
     ask(u["id"], "")
-    if db.one("SELECT 1 x FROM trades WHERE mode IN ('demo','real') AND status IN ('open','pending')"):
-        return await show(ctx, "Close all exchange positions before restoring a backup.", kb([ADMIN]))
+    if exchange_busy():
+        return await show(ctx, "Turn Exchange trading OFF and close all exchange positions before restoring a backup.", kb([ADMIN]))
     f = await tg.call("getFile", file_id=st[8:])
     async with tg.session.get(f"{tg.BASE}/file/bot{tg.TOKEN}/{f['file_path']}") as r:
         data = await r.read()
-    async with engine.lock, live.lock, zc.lock:
+    async with engine.lock, live.lock, zc.lock, zc_live.lock:
         keep = {k: db.get(k) for k in ("offset", "bot_id", "api")}
         try:
             db.restore(data)
@@ -986,6 +995,9 @@ async def main():
     db.connect()
     db.put("owner", OWNER)
     ensure_user(OWNER, "Owner")
+    if not db.get("s12_stopped_v1"):                    # one time only: owner asked to stop S12 and run Zone Confirmation
+        db.put("paused", True)
+        db.put("s12_stopped_v1", True)
     if not db.get("lev_1x_done"):                       # one time only: owner asked for 1x leverage
         with db.tx():
             db.set_user(OWNER, leverage=1)
@@ -1016,7 +1028,7 @@ async def main():
         db.queue({"k": "text", "chat": OWNER, "text": f"🟢 <b>CLEXER S12 is online.</b> {n} trades in storage." if storage_ok() else
                   "🚨 <b>No Railway volume is connected.</b>\nAll data will be lost on the next redeploy. Add a volume with mount path <code>/data</code> to this service."})
         log.info("Started @%s, data in %s", me.get("username"), db.DATA_DIR)
-        jobs = [asyncio.create_task(j) for j in (updates(), notify.loop(), engine.scan_loop(), engine.paper_loop(POLL), live.loop(), daily_backup(), zc.loop())]
+        jobs = [asyncio.create_task(j) for j in (updates(), notify.loop(), engine.scan_loop(), engine.paper_loop(POLL), live.loop(), daily_backup(), zc.loop(), zc_live.loop())]
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)

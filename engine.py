@@ -154,7 +154,7 @@ async def scan_loop():
             now = db.now_ms()
             boundary = now // S.TF_MS * S.TF_MS
             if db.get("last_scan", 0) < boundary and now >= boundary + 3000:
-                if now - boundary > MAX_LATE * 1000:
+                if db.get("paused", False) or now - boundary > MAX_LATE * 1000:
                     db.put("last_scan", boundary)     # started mid-candle: wait for the next close
                 else:
                     signals = await scan(boundary)

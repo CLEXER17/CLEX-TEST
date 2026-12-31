@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS zc_trades(
   rr REAL, strength INTEGER, placed INTEGER, opened INTEGER, closed INTEGER, exit REAL, reason TEXT, net REAL,
   fees REAL, r REAL, margin REAL, lev REAL, msg INTEGER, chan_msg INTEGER);
 CREATE INDEX IF NOT EXISTS zc_open ON zc_trades(status);
+CREATE TABLE IF NOT EXISTS zc_demo(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, trade_id INTEGER, symbol TEXT, tf TEXT, side TEXT, status TEXT, coid TEXT,
+  order_id TEXT, entry REAL, sl REAL, tp REAL, qty REAL, lev REAL, margin REAL, stage INTEGER DEFAULT 0,
+  position_id TEXT, hedge INTEGER, sent INTEGER, opened INTEGER, closed INTEGER, exit REAL, reason TEXT, net REAL,
+  final INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS zc_demo_open ON zc_demo(status);
 """
 
 con = None
@@ -52,6 +58,10 @@ def connect():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=FULL")
     con.executescript(SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(zc_trades)")}
+    for col, kind in (("stage", "INTEGER DEFAULT 0"), ("cur_sl", "REAL")):    # databases made by the first version
+        if col not in have:
+            con.execute(f"ALTER TABLE zc_trades ADD COLUMN {col} {kind}")
     if get("seeded") is None:
         with tx():
             for i, c in enumerate(S.COINS):

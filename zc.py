@@ -18,7 +18,7 @@ TF = {"5m": (5 * MIN, "1h", 60 * MIN, 4000), "15m": (15 * MIN, "4h", 240 * MIN, 
       "30m": (30 * MIN, "6h", 360 * MIN, 2000), "1h": (60 * MIN, "1d", 1440 * MIN, 2000)}
 L2 = ("ARB OP STRK ZK IMX MNT POL MANTA TAIKO STX LINEA ALT CELO SKL CTSI MERL B2 SOPH ERA LAYER MOVE AEVO LUMIA CYBER "
       "RON XAI METIS HEMI ZORA MEGA PLUME CARV G ZKP CORE S AZTEC BARD FRAX LSK APEX DUSK ESPORTS SOON NIL BABY RIF").split()
-DEFAULT = {"on": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
+DEFAULT = {"on": True, "demo": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
 engines = {}
 done = {}
 health = {"scan": 0, "coins": 0, "error": "", "loading": ""}
@@ -144,29 +144,42 @@ def save(tid, **kw):
     db.con.execute(f"UPDATE zc_trades SET {','.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), tid))
 
 
+def other_open(sym, tf, candle):
+    """Safety rule: one coin is traded on one timeframe at a time. Also counts a trade that was open during the
+    fill candle but has closed since, because a 15M fill is only known when its candle closes."""
+    return db.one("SELECT * FROM zc_trades WHERE symbol=? AND tf<>? AND (status='open' OR (status='closed' AND closed>?)) LIMIT 1",
+                  sym, tf, candle)
+
+
 def apply(sym, tf, ms, ev, x):
     when = x["t"] + ms                                                     # decisions are made when the candle closes
     if ev == Z.LIMIT:
         return add_limit(sym, tf, dict(x, placed=when))
-    state = "open" if ev in (Z.TP, Z.SL) else "limit"
+    state = "limit" if ev in (Z.FILL, Z.FILL_SL, Z.CANCEL) else "open"
     t = db.one("SELECT * FROM zc_trades WHERE symbol=? AND tf=? AND side=? AND status=? ORDER BY id DESC LIMIT 1",
                sym, tf, x["side"], state)
     if not t:
-        return                                                             # it started before the bot was watching
+        return                                                             # signal only, or started before the bot was watching
     if ev == Z.CANCEL:
         save(t["id"], status="cancelled", closed=when, reason=x["why"])
         return alert("cancel", t["id"])
     if ev in (Z.FILL, Z.FILL_SL):
-        save(t["id"], status="open", opened=x["t"], entry=x["entry"], rr=x["rr"])
-        alert("fill", t["id"])
+        busy = other_open(sym, tf, x["t"])
+        save(t["id"], opened=x["t"], entry=x["entry"], rr=x["rr"], cur_sl=x["sl"], stage=0,
+             status="signal" if busy else "open", reason=f"a {busy['tf'].upper()} trade already has this coin" if busy else None)
+        alert("signal" if busy else "fill", t["id"])
+        if busy:
+            return
+    if ev in (Z.PART, Z.LOCK):
+        save(t["id"], stage=1 if ev == Z.PART else 2, cur_sl=x["cur"])
+        return alert("part" if ev == Z.PART else "lock", t["id"])
     if ev in (Z.TP, Z.SL, Z.FILL_SL):
-        win = ev == Z.TP
-        px, d, value = x["tp"] if win else x["sl"], 1 if x["side"] == "LONG" else -1, t["margin"] * t["lev"]
+        value = t["margin"] * t["lev"]
         fees = 2 * Z.FEE / 100 * value
-        gross = value * d * (px - x["entry"]) / x["entry"]
         risk = value * abs(x["entry"] - x["sl"]) / x["entry"]
-        save(t["id"], status="closed", closed=when, exit=px, reason="TP" if win else "SL", fees=fees, net=gross - fees,
-             r=(gross - fees) / risk)
+        net = risk * x["r"] - fees
+        save(t["id"], status="closed", closed=when, exit=x["exit"], fees=fees, net=net, r=net / risk,
+             reason="TP" if ev == Z.TP else ("SL", "BE", "LOCK")[x["stage"]])
         alert("exit", t["id"])
 
 
@@ -265,8 +278,15 @@ def text(t, kind, chan=False):
         return f"⚪ {head}\nLimit order cancelled: {t['reason']}."
     if kind == "fill":
         return f"{dot} {head}\n<b>ENTRY FILLED</b>\n\n{lv}{size}{note}"
-    win = t["reason"] == "TP"
-    s = f"{'✅' if win else '❌'} {head}\n<b>{'TAKE PROFIT HIT' if win else 'STOP LOSS HIT'}</b>\n\nExit: <code>{P(t['exit'])}</code>\nResult  <b>{t['r']:+.2f}R</b> after fees"
+    if kind == "signal":
+        return f"{dot} {head}\n<b>SIGNAL ONLY, NO TRADE</b>\n\n{lv}\n\nNot traded: {t['reason']}."
+    if kind == "part":
+        return f"💰 {head}\n<b>50% of the way to TP</b>\n\nHalf of the trade is closed in profit. SL moved to entry <code>{P(t['cur_sl'])}</code>."
+    if kind == "lock":
+        return f"🔒 {head}\n<b>75% of the way to TP</b>\n\nSL moved to <code>{P(t['cur_sl'])}</code>, 25% of the way in profit."
+    name = {"TP": "TAKE PROFIT HIT", "SL": "STOP LOSS HIT", "BE": "CLOSED AT ENTRY, HALF WAS BOOKED",
+            "LOCK": "CLOSED AT THE 25% PROFIT SL"}.get(t["reason"], "CLOSED")
+    s = f"{'✅' if t['net'] > 0 else '❌'} {head}\n<b>{name}</b>\n\nExit: <code>{P(t['exit'])}</code>\nResult  <b>{t['r']:+.2f}R</b> after fees"
     return s if chan else s + f"\nNet  <b>{'-' if t['net'] < 0 else '+'}${abs(t['net']):,.2f}</b>"
 
 
@@ -277,7 +297,7 @@ async def picture(t, kind):
         until = at + (ms if kind == "fill" else 0) if kind != "exit" else t["closed"]
         n = int((until - at) / ms) + 60
         c = [x for x in await bingx.klines(t["symbol"], limit=min(n, 1000), interval=t["tf"], end=until - 1) if x["t"] < until]
-        card = dict(t, mode="paper", tf=t["tf"].upper(), head="Limit order" if kind == "limit" else "Entry", opened=at, pct=None)
+        card = dict(t, mode="paper", reason=t["reason"], tf=t["tf"].upper(), head="Limit order" if kind == "limit" else "Entry", opened=at, pct=None)
         return await asyncio.to_thread(render.exit_card if kind == "exit" else render.entry_card, card, c)
     except Exception as e:
         log.warning("image failed: %s", type(e).__name__)
@@ -298,7 +318,7 @@ async def send_alert(b):
     if pic:
         try:
             m = await tg.media(chat, "photo", pic, f"{t['symbol']}.png", body, None, t[col],
-                               "party" if kind == "exit" and t["reason"] == "TP" and not chan else None)
+                               "party" if kind == "exit" and t["net"] > 0 and not chan else None)
         except tg.TgError as e:
             if e.code != 400:
                 raise

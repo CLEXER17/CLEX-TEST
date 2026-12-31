@@ -26,7 +26,7 @@ def layout(sec, u, owner):
         return [[("🪙 Coins", "coins:0", "primary"), ("👥 Users", "users:0", "primary")],
                 [("📢 Channel", "chan", "primary"), ("📣 Broadcast", "bc", "primary")],
                 [("💹 Exchange trading", "live", "primary"), ("💾 Backup", "backup", "success")],
-                [("▶️ Resume entries", "pause", "success") if paused else ("⏸ Pause entries", "pause", "danger"),
+                [("▶️ Start S12", "pause", "success") if paused else ("⏹ Stop S12", "pause", "danger"),
                  ("🔒 Make private", "pub", "danger") if public else ("🔓 Make public", "pub", "success")], [HOME]]
     if owner and sec == "live":
         return [[("⚪ Turn OFF", "live:off", "danger"), ("🧪 Turn on DEMO", "live:demo", "success")],
@@ -42,6 +42,7 @@ def layout(sec, u, owner):
     if sec == "zc" or (owner and sec == "zcs"):
         return [[("⏳ Limit orders", "zcl:0", "success"), ("📈 Zone trades", "zct:0", "primary")],
                 [("📊 Zone results", "zcr", "primary"), ("📘 Zone rules", "zci", None)],
+                [("🧪 Demo orders", "zcd", "primary")] if owner else [],
                 ([("⚙️ Zone settings", "zcs", None)] if owner else []) + [HOME]]
     if owner and sec == "back":
         return [[ADM, HOME]]
@@ -49,8 +50,8 @@ def layout(sec, u, owner):
             [("🛰 Market now", "radar", "primary"), ("📜 History", "hist:0", "primary")],
             [("🎯 Zone signals", "zc", "success"), ("⏳ Limit orders", "zcl:0", "success")],
             [("⚙️ Settings", "set", None), ("📘 Strategy", "rules", None)],
-            [("⏹ Stop paper trading", "tog:trading:home", "danger") if u["trading"] else
-             ("▶️ Start paper trading", "tog:trading:home", "success")],
+            [("⏹ Stop S12", "tog:trading:home", "danger") if u["trading"] and not db.get("paused", False) else
+             ("▶️ Start S12", "tog:trading:home", "success")],
             ([("👑 Admin", "adm", "success")] if owner else []) + [("🙈 Hide keypad", "keypad", None)]]
 
 
@@ -100,7 +101,7 @@ async def show(ctx, u, sec, owner):
     sig = json.dumps(rows)
     if ui.get("sig") == sig:
         return
-    pad = {"keyboard": [[{"text": t, **({"style": s} if s else {})} for t, _, s in r] for r in rows],
+    pad = {"keyboard": [[{"text": t, **({"style": s} if s else {})} for t, _, s in r] for r in rows if r],
            "resize_keyboard": True}
     m = await tg.call("sendMessage", chat_id=ctx["chat"], text=NAMES[sec], reply_markup=pad, disable_notification=True)
     old = ui.get("pad")
