@@ -4,46 +4,36 @@ import json
 import db
 import tg
 
-HOME, ADM = ("🏠 Main menu", "home", "primary"), ("⬅️ Back to admin", "adm", None)
+HOME, ADM = ("🏠 Home", "home", "primary"), ("⬅️ Admin", "adm", None)
 
 
 def layout(sec, u, owner):
-    public = db.get("public", False)
+    """The keypad of a room holds that room's own buttons, with the same names as in the message."""
+    p = lambda label, action: (label, action, "primary")
+    if sec == "zc":
+        return [[p("⏳ Limit orders", "zcl:0"), p("📂 Open trades", "zct:0")],
+                [p("📜 History", "zch:0")] + ([p("🏦 BingX orders", "zcd")] if owner else []), [HOME]]
+    if sec == "res":
+        return [[p("🧮 Stats", "zcr"), p("📅 Day by day", "zcy")], [p("🏁 Progress", "zcp")] + ([p("🔬 Backtest", "zck")] if owner else []), [HOME]]
     if sec == "set":
-        return [[("🖼 Images on/off", "tog:images", "primary"), ("🎬 Animations on/off", "tog:anim", "primary")], [("🙈 Hide keypad", "keypad", None)], [HOME]]
+        return [[("🙈 Hide keypad", "keypad", None)], [HOME]]
     if owner and sec == "adm":
-        return [[("🪙 Coins", "zcc:0", "primary"), ("👥 Users", "users:0", "primary")],
-                [("📢 Channel", "chan", "primary"), ("📣 Broadcast", "bc", "primary")],
-                [("💹 BingX trading", "live", "primary"), ("💾 Backup", "backup", "success")],
-                [("⚙️ Zone settings", "zcs", None), ("🔒 Make private", "pub", "danger") if public else ("🔓 Make public", "pub", "success")], [HOME]]
-    if owner and sec == "live":
-        return [[("⚪ Turn OFF", "live:off", "danger"), ("🧪 Turn on DEMO", "live:demo", "success"), ("💵 REAL money", "live:real", "danger")],
-                [("🔌 Test BingX", "api", "primary"), ("🔑 API keys", "keys", "primary")], [ADM, HOME]]
-    if owner and sec == "chan":
-        return [[("🧪 Send test post", "chan:test", "primary"), ("📋 New scoreboard", "chan:board!", "primary")], [ADM, HOME]]
+        return [[p("💹 Trading", "tr"), p("💬 Messages", "msgs")], [p("👥 Users", "users:0"), p("🛠 System", "sys")], [HOME]]
+    if owner and sec == "tr":
+        return [[p("🏦 BingX", "live"), p("💵 Trade size", "size"), p("🪙 Coins", "scan")], [ADM, HOME]]
+    if owner and sec == "msgs":
+        return [[p("🔔 My alerts", "alerts"), p("📢 Channel", "chan"), p("📣 Broadcast", "bc")], [ADM, HOME]]
+    if owner and sec == "sys":
+        return [[p("💾 Backup", "backup"), p("🔌 Test BingX", "api"), p("❔ Help", "help")], [ADM, HOME]]
     if owner and sec == "input":
-        return [[("✖️ Cancel", "adm", "danger")]]
+        return [[("✖️ Cancel", "msgs", "danger")]]
     if owner and sec == "keys":
         return [[("✖️ Cancel key setup", "live", "danger")]]
-    if owner and sec == "zcs":
-        return [[("💵 Margin", "zcm", "primary"), ("🎚 Leverage", "zcv", "primary")],
-                [("💼 Paper balance", "zcw", "primary"), ("🪙 Coins", "zcc:0", "primary")],
-                [("⚙️ Zone settings", "zcs", None), HOME]]
-    if sec == "zc":
-        return [[("⏳ Limit orders", "zcl:0", "success"), ("📈 Open trades", "zct:0", "primary")],
-                [("📊 Stats", "zcr", "primary"), ("📘 Zone rules", "zci", None)],
-                [("💹 BingX orders", "zcd", "primary"), ("🔬 Backtest", "zck", "primary")] if owner else [],
-                ([("⚙️ Zone settings", "zcs", None)] if owner else []) + [HOME]]
-    if owner and sec == "back":
-        return [[ADM, HOME]]
-    return [[("📈 Open trades", "zct:0", "primary"), ("📊 Stats", "zcr", "primary")],
-            [("⏳ Limit orders", "zcl:0", "success"), ("📜 History", "zch:0", "primary")],
-            [("🏁 Progress", "zcp", "success"), ("📅 Day by day", "zcy", "primary")],
-            [("🎯 Zone signals", "zc", "success"), ("⚙️ Settings", "set", None)] + ([("👑 Admin", "adm", "success")] if owner else []), [("🙈 Hide keypad", "keypad", None)]]
+    return [[p("📈 Trades", "zc"), p("📊 Results", "res")], ([p("👑 Admin", "adm")] if owner else []) + [p("⚙️ Settings", "set")], [("🙈 Hide keypad", "keypad", None)]]
 
 
-NAMES = {"main": "🏠 Main menu", "set": "⚙️ Settings", "adm": "👑 Admin", "live": "💹 BingX trading", "chan": "📢 Channel",
-         "input": "✏️ Waiting for your message", "keys": "🔑 API key setup", "back": "👑 Admin", "zc": "🎯 Zone signals", "zcs": "⚙️ Zone settings"}
+NAMES = {"main": "🏠 Home", "zc": "📈 Trades", "res": "📊 Results", "set": "⚙️ Settings", "adm": "👑 Admin", "tr": "💹 Trading", "msgs": "💬 Messages",
+         "sys": "🛠 System", "input": "✏️ Waiting for your message", "keys": "🔑 API key setup"}
 
 
 def find(text, u, owner):

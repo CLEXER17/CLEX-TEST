@@ -26,7 +26,7 @@ from tg import btn, kb
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
 OWNER = int(os.getenv("OWNER_ID", "0") or 0)
-BACK = btn("⬅️ Menu", "home")
+BACK, SYS = btn("⬅️ Home", "home"), btn("⬅️ System", "sys")
 ADMIN = btn("⬅️ Admin", "adm")
 locks = {}
 
@@ -95,35 +95,27 @@ async def home(ctx, u, *_):
     ask(u["id"], "")
     s = await zc_ui.summary()
     waiting = db.one("SELECT COUNT(*) n FROM zc_trades WHERE status='limit'")["n"]
-    text = (f"<b>CLEXER</b>  ·  Zone Confirmation, paper\n\n💼 Balance  <b>${s['balance']:,.2f}</b>\n"
-            f"{'📈' if s['total'] >= 0 else '📉'} <b>{money(s['total'])}  ({s['grow']:+.2f}%)</b> from ${s['start']:,.2f}\n"
-            f"Today  <b>{money(s['today'])}</b>\n\n"
-            f"Closed trades  {money(s['net'])}\nOpen trades  {money(s['half'] + s['running'])}\nMargin in use  ${s['margin']:,.2f}\n\n"
-            f"Wins  <b>{s['wins']}</b>   ·   losses  <b>{s['losses']}</b>   ·   <b>{s['wr']:.0f}%</b>\n"
-            f"Open  <b>{s['open']}</b>   ·   limits waiting  <b>{waiting}</b>")
     r = zc.readiness()
-    text += f"\n\n🏁 Strategy progress  <b>{r['percent']:.0f}%</b>\n<code>{zc_ui.bar(r['percent'] / 100, 14)}</code>"
+    text = (f"🏠 <b>CLEXER</b>\n\n💼 Balance  <b>${s['balance']:,.2f}</b>\n"
+            f"{'📈' if s['total'] >= 0 else '📉'} <b>{money(s['total'])}  ({s['grow']:+.2f}%)</b>\n📅 Today  <b>{money(s['today'])}</b>\n\n"
+            f"Open  <b>{s['open']}</b>   ·   waiting  <b>{waiting}</b>\nWins  <b>{s['wins']}</b>   ·   losses  <b>{s['losses']}</b>\n\n"
+            f"🏁 Progress  <b>{r['percent']:.0f}%</b>\n<code>{zc_ui.bar(r['percent'] / 100, 14)}</code>")
     if is_owner(u["id"]):
         m = zc_live.mode()
-        text += f"\n\nBingX  <b>{mode_text()}</b>"
+        text += f"\n\n🏦 BingX  <b>{m.upper()}</b>"
         if m != "off":
-            x = s[m]
-            text += f"\nBingX result  <b>{x['net'] + x['run']:+,.2f} {zc_live.unit(m)}</b>  ({x['open']} open)"
+            text += f"  ·  <b>{s[m]['net'] + s[m]['run']:+,.2f} {zc_live.unit(m)}</b>"
     await show(ctx, text, kb(
-        [btn("📈 Open trades", "zct:0", "primary"), btn("📊 Stats", "zcr", "primary")],
-        [btn("⏳ Limit orders", "zcl:0", "success"), btn("📜 History", "zch:0", "primary")],
-        [btn("🏁 Progress", "zcp", "success"), btn("📅 Day by day", "zcy", "primary")],
-        [btn("🎯 Zone signals", "zc", "success")],
-        [btn("⚙️ Settings", "set")] + ([btn("👑 Admin", "adm", "success")] if is_owner(u["id"]) else [])))
+        [btn("📈 Trades", "zc", "primary"), btn("📊 Results", "res", "primary")],
+        ([btn("👑 Admin", "adm", "primary")] if is_owner(u["id"]) else []) + [btn("⚙️ Settings", "set", "primary")]))
 
 
 async def settings(ctx, u, *_):
     await pad(ctx, u, "set")
     ask(u["id"], "")
     u = db.user(u["id"])
-    await show(ctx, "⚙️ <b>Settings</b>\n\nMargin, leverage, timeframes, coins and alerts are in Zone settings.",
-               kb([btn("⚙️ Zone settings", "zcs", "success")] if is_owner(u["id"]) else [],
-                  [btn(f"🖼 Images: {'ON' if u['images'] else 'OFF'}", "tog:images", on(u["images"])),
+    await show(ctx, "🏠 › ⚙️ <b>Settings</b>\n\n" + zc_ui.light(u["images"], "Images") + zc_ui.light(u["anim"], "Animations") + zc_ui.light(not pads.hidden(u["id"]), "Keypad"),
+               kb([btn(f"🖼 Images: {'ON' if u['images'] else 'OFF'}", "tog:images", on(u["images"])),
                    btn(f"🎬 Animations: {'ON' if u['anim'] else 'OFF'}", "tog:anim", on(u["anim"]))],
                   [btn(f"⌨️ Keypad: {'OFF' if pads.hidden(u['id']) else 'ON'}", "keypad:set", on(not pads.hidden(u["id"])))], [BACK]))
 
@@ -148,37 +140,77 @@ async def keypad(ctx, u, back="home"):
 # ---------------------------------------------------------------- owner screens
 
 async def admin(ctx, u, *_):
+    """Dashboard: only what is running, ON or OFF. Details are inside each button, explanations in Help."""
     await pad(ctx, u, "adm")
     ask(u["id"], "")
-    h, age = zc.health, lambda t: f"{int(time.time() - t)}s ago" if t else "waiting"
-    users = db.one("SELECT COUNT(*) n FROM users")["n"]
-    chan = db.get("channel_name") or "not connected"
-    text = (f"👑 <b>Admin</b>\n\nAccess  <b>{'PUBLIC' if db.get('public', False) else 'PRIVATE'}</b>  ·  {users} users\n"
-            f"Channel  <b>{esc(chan)}</b>\nBingX demo  <b>{mode_text()}</b>\n"
-            f"Last scan  {age(h['scan'])}\n"
-            f"Storage  {'✅ volume' if storage_ok() else '🚨 NO VOLUME: data is lost on redeploy'}")
-    if h["error"]:
-        text += f"\nLast problem  <code>{esc(h['error'][:120])}</code>"
-    await show(ctx, text, kb(
-        [btn("🪙 Coins", "zcc:0", "primary"), btn("👥 Users", "users:0", "primary")],
-        [btn("📢 Channel", "chan", "primary"), btn("📣 Broadcast", "bc", "primary")],
-        [btn("🔓 Make public" if not db.get("public", False) else "🔒 Make private", "pub", on(not db.get("public", False)))],
-        [btn("💹 BingX trading", "live", "primary"), btn("💾 Backup", "backup", "success")], [BACK]))
+    c, m, L = zc.cfg(), zc_live.mode(), zc_ui.light
+    text = ("🏠 › 👑 <b>Admin</b>\n\n💹 <b>Trading</b>\n" + L(c["on"], "Scanner", "RUNNING" if c["on"] else "PAUSED")
+            + L(m == "demo", "BingX DEMO") + L(m == "real", "BingX REAL money")
+            + "\n💬 <b>Messages</b>\n" + L(c["limits"], "My limit alerts") + L(c["fills"], "My trade alerts")
+            + L(c["chan"] and db.get("channel"), "Channel posts")
+            + "\n👥 <b>Users</b>\n" + L(db.get("public", False), "Open for everyone") + "\n🛠 <b>System</b>\n" + system_line())
+    await show(ctx, text, kb([btn("💹 Trading", "tr", "primary"), btn("💬 Messages", "msgs", "primary")],
+                             [btn("👥 Users", "users:0", "primary"), btn("🛠 System", "sys", "primary")], [BACK]))
+
+
+async def messages_room(ctx, u, *_):
+    """Admin > Messages: to me, to the channel, to all users."""
+    await pad(ctx, u, "msgs")
+    ask(u["id"], "")
+    c, L = zc.cfg(), zc_ui.light
+    await show(ctx, "👑 Admin › 💬 <b>Messages</b>\n\n" + L(c["limits"], "My limit alerts") + L(c["fills"], "My trade alerts")
+               + L(c["chan"] and db.get("channel"), "Channel posts"),
+               kb([btn("🔔 My alerts", "alerts", "primary")], [btn("📢 Channel", "chan", "primary")], [btn("📣 Broadcast", "bc", "primary")], [ADMIN]))
+
+
+def system_line():
+    bad = not storage_ok() or zc.health["error"] or zc_live.health["error"]
+    return "🔴 <code>PROBLEM </code>see 🛠 System\n" if bad else zc_ui.light(True, "Storage and connection", "OK")
+
+
+async def help_(ctx, u, *_):
+    await pad(ctx, u, "sys")
+    await show(ctx, "👑 Admin › 🛠 System › ❔ <b>Help</b>\n\n"
+               "💹 <b>TRADING</b>\n"
+               "<b>BingX</b>  OFF: paper only. DEMO: also virtual money. REAL: also your own USDT. Paper always runs.\n"
+               "<b>Trade size</b>  Margin is your money in one trade. Leverage makes the trade that many times bigger.\n"
+               "<b>Coins</b>  Pause the scanner, choose timeframes, add or ban coins. Turning a timeframe off cancels its waiting limits.\n\n"
+               "💬 <b>MESSAGES</b>\n"
+               "<b>My alerts</b>  What you get in this chat.\n"
+               "<b>Channel</b>  What is posted in your channel. Dollar amounts are never shown there.\n"
+               "<b>Broadcast</b>  One message to all users.\n\n"
+               "👥 <b>USERS</b>\nAllow or ban people, open the bot for everyone or keep it private.\n\n"
+               "🛠 <b>SYSTEM</b>\nProblems, backup and BingX test. To restore a backup, send its file to me.", kb([SYS]))
+
+
+async def system(ctx, u, *_):
+    await pad(ctx, u, "sys")
+    ask(u["id"], "")
+    ago = lambda t: f"{int(time.time() - t)}s ago" if t else "not yet"
+    L = zc_ui.light
+    text = ("👑 Admin › 🛠 <b>System</b>\n\n" + (L(True, "Storage", "SAFE") if storage_ok() else "🔴 <code>MISSING </code>Storage: data is lost on redeploy\n")
+            + f"\nLast coin scan  {ago(zc.health['scan'])}\nLast BingX check  {ago(zc_live.health['ok'])}")
+    for name, h in (("Scan problem", zc.health), ("BingX problem", zc_live.health)):
+        if h["error"]:
+            text += f"\n\n🔴 {name}\n<code>{esc(h['error'][:150])}</code>"
+    await show(ctx, text, kb([btn("💾 Backup", "backup", "primary"), btn("🔌 Test BingX", "api", "primary")], [btn("❔ Help", "help", "primary"), btn("🔄 Refresh", "sys")], [ADMIN]))
 
 
 async def flip(ctx, u, key):
     db.put(key, not db.get(key, False))
-    await admin(ctx, u)
+    await users(ctx, u)
 
 
 async def users(ctx, u, page="0"):
-    await pad(ctx, u, "back")
+    await pad(ctx, u, "adm")
     page, size = int(page), 10
     us = db.rows("SELECT * FROM users WHERE id<>? ORDER BY created DESC LIMIT ? OFFSET ?", OWNER, size + 1, page * size)
     b = [[btn(f"{'🚫' if x['status'] == 'banned' else '✅' if allowed(x) else '⏳'} {(x['name'] or str(x['id']))[:28]}", f"user:{x['id']}",
               "danger" if x["status"] == "banned" else "success" if allowed(x) else None)] for x in us[:size]]
     nav = ([btn("◀️", f"users:{page - 1}")] if page else []) + ([btn("▶️", f"users:{page + 1}")] if len(us) > size else [])
-    await show(ctx, "👥 <b>Users</b>\n\n" + ("✅ has access   ⏳ waiting   🚫 banned" if us else "Nobody else has opened the bot yet."),
+    pub = db.get("public", False)
+    b.insert(0, [btn("🔒 Make the bot private" if pub else "🔓 Make the bot public", "pub", "danger" if pub else "success")])
+    await show(ctx, f"👑 Admin › 👥 <b>Users</b>\n\n{zc_ui.light(pub, 'Open for everyone')}\n" + ("Tap a name to allow or ban.\n✅ has access   ⏳ waiting   🚫 banned" if us else "Nobody else has opened the bot yet."),
                kb(*b, nav, [ADMIN]))
 
 
@@ -193,12 +225,12 @@ async def user_(ctx, u, uid, act=None):
         if act == "ok":
             db.queue({"k": "text", "chat": uid, "text": "✅ Your access is approved. Send /start to open the bot."})
         x = db.user(uid)
-    await show(ctx, f"👤 <b>{esc(x['name'] or '')}</b>\n<code>{uid}</code>\n\nAccess  <b>{'BANNED' if x['status'] == 'banned' else 'YES' if allowed(x) else 'NO'}</b>",
+    await show(ctx, f"👑 Admin › 👥 Users › 👤 <b>{esc(x['name'] or '')}</b>\n<code>{uid}</code>\n\nAccess  <b>{'BANNED' if x['status'] == 'banned' else 'YES' if allowed(x) else 'NO'}</b>",
                kb([btn("✅ Allow", f"user:{uid}:ok", "success"), btn("🚫 Ban", f"user:{uid}:ban", "danger")], [btn("⬅️ Users", "users:0")]))
 
 
 async def channel(ctx, u, act=None):
-    await pad(ctx, u, "chan")
+    await pad(ctx, u, "msgs")
     ask(u["id"], "chan")
     flags = {"images": ("chan_images", True), "anim": ("chan_anim", True), "board": ("board", True)}
     if act in flags:
@@ -217,16 +249,17 @@ async def channel(ctx, u, act=None):
     elif act == "board!":
         await notify.board(force=True)
     if not db.get("channel"):
-        return await show(ctx, "📢 <b>Connect a channel</b>\n\n1. Open your channel, then Administrators, and add this bot.\n"
+        return await show(ctx, "👑 Admin › 💬 Messages › 📢 <b>Connect a channel</b>\n\n1. Open your channel, then Administrators, and add this bot.\n"
                           "2. Allow <b>Post messages</b> and <b>Edit messages</b> (needed for pins).\n"
-                          "3. I will ask you here to confirm the channel.\n\nYou can also send the channel @username or ID here.", kb([ADMIN]))
+                          "3. I will ask you here to confirm the channel.\n\nYou can also send the channel @username or ID here.", kb([btn("⬅️ Messages", "msgs")]))
     g = lambda name, a: btn(f"{name}: {'ON' if db.get(*flags[a]) else 'OFF'}", f"chan:{a}", on(db.get(*flags[a])))
-    await show(ctx, f"📢 <b>{esc(db.get('channel_name') or '')}</b>\n\nWhen Trade posts is ON, limits, entries and results are posted here, and results reply to the limit post. "
-               "No dollar amounts are shown.",
+    L = zc_ui.light
+    await show(ctx, f"👑 Admin › 💬 Messages › 📢 <b>{esc(db.get('channel_name') or 'Channel')}</b>\n\n" + L(zc.cfg()["chan"], "Trade posts") + L(db.get("chan_images", True), "Images")
+               + L(db.get("chan_anim", True), "Animations") + L(db.get("board", True), "Pinned scoreboard"),
                kb([btn(f"📣 Trade posts: {'ON' if zc.cfg()['chan'] else 'OFF'}", "chan:posts", on(zc.cfg()["chan"]))],
                   [g("🖼 Images", "images"), g("🎬 Animations", "anim")], [g("📋 Scoreboard", "board")],
                   [btn("📋 New pinned scoreboard", "chan:board!", "primary")],
-                  [btn("🧪 Send test", "chan:test", "primary"), btn("🔌 Disconnect", "chan:off", "danger")], [ADMIN]))
+                  [btn("🧪 Send test", "chan:test", "primary"), btn("🔌 Disconnect", "chan:off", "danger")], [btn("⬅️ Messages", "msgs")]))
 
 
 async def connect_channel(ctx, u, ref):
@@ -237,9 +270,9 @@ async def connect_channel(ctx, u, ref):
         c = await tg.call("getChat", chat_id=ref)
         me = await tg.call("getChatMember", chat_id=c["id"], user_id=db.get("bot_id"))
     except tg.TgError:
-        return await show(ctx, "I cannot open that channel. Add me as an administrator first, then send it again.", kb([ADMIN]))
+        return await show(ctx, "I cannot open that channel. Add me as an administrator first, then send it again.", kb([btn("⬅️ Messages", "msgs")]))
     if c["type"] == "channel" and not me.get("can_post_messages"):
-        return await show(ctx, "I need the <b>Post messages</b> right in that channel.", kb([ADMIN]))
+        return await show(ctx, "I need the <b>Post messages</b> right in that channel.", kb([btn("⬅️ Messages", "msgs")]))
     if c["id"] != db.get("channel"):
         db.put("board_msg", None)
         db.run("UPDATE zc_trades SET chan_msg=NULL WHERE status IN ('limit','open')")
@@ -255,8 +288,8 @@ async def connect_channel(ctx, u, ref):
 async def broadcast(ctx, u, *_):
     await pad(ctx, u, "input")
     ask(u["id"], "bc")
-    await show(ctx, "📣 <b>Broadcast</b>\n\nSend the message now. Text, photo, video, GIF, voice and files all work, with formatting.\n\n"
-               "You will see a preview before anything is sent.", kb([btn("✖️ Cancel", "adm", "danger")]))
+    await show(ctx, "👑 Admin › 💬 Messages › 📣 <b>Broadcast</b>\n\nSend the message now. Text, photo, video, GIF, voice and files all work, with formatting.\n\n"
+               "You will see a preview before anything is sent.", kb([btn("✖️ Cancel", "msgs", "danger")]))
 
 
 def audience():
@@ -275,7 +308,7 @@ async def bc_menu(ctx, u, act=None):
                kb([btn(f"📌 Pin it: {'ON' if b['pin'] else 'OFF'}", "bcm:pin", on(b["pin"]))],
                   [btn(f"👥 Send to {n} users", "bcgo:users", "success")] if n else [],
                   [btn("📢 Send to channel", "bcgo:chan", "success")] if chan else [],
-                  [btn("🌍 Send to both", "bcgo:both", "primary")] if chan and n else [], [btn("✖️ Cancel", "adm", "danger")]))
+                  [btn("🌍 Send to both", "bcgo:both", "primary")] if chan and n else [], [btn("✖️ Cancel", "msgs", "danger")]))
 
 
 async def bcgo(ctx, u, target):
@@ -308,7 +341,7 @@ async def key_problem():
 async def live_menu(ctx, u, act=None):
     """Where zone orders go: nowhere, the BingX demo account or the BingX real account."""
     ask(u["id"], "")
-    await pad(ctx, u, "live")
+    await pad(ctx, u, "tr")
     note, c = "", zc.cfg()
     if act == "off":
         db.put("live", {"mode": "off"})
@@ -348,25 +381,24 @@ async def live_menu(ctx, u, act=None):
         except bingx.BxError as e:
             note = f"BingX error: {esc(str(e)[:150])}. Check your positions on BingX."
     m = zc_live.mode()
-    text = f"💹 <b>BingX trading</b>\n\nNow  <b>{mode_text()}</b>"
+    text = "👑 Admin › 💹 Trading › 🏦 <b>BingX</b>\n\n" + zc_ui.light(m == "demo", "DEMO, virtual money") + zc_ui.light(m == "real", "REAL, your own money")
     if m != "off":
         try:
             a = await bingx.account(m)
-            text += f"\n{zc_live.unit(m)} balance  <b>{a['balance']:,.2f}</b>  ·  free {a['free']:,.2f}"
+            text += f"\nBalance  <b>{a['balance']:,.2f} {zc_live.unit(m)}</b>"
         except bingx.BxError as e:
             text += f"\nBalance unavailable: {esc(str(e)[:80])}"
     n = len(zc_live.active("open"))
     for a in zc_live.ACCTS:
         o, r = len(zc_live.active("open", only=a)), len(zc_live.active("rest", only=a))
         if o or r or a == m:
-            text += f"\n{a.upper()}  <b>{o}</b> open  ·  <b>{r}</b> limit orders on BingX"
-    text += (f"\nEach trade  <b>${c['margin']:g} margin at {c['lev']:g}x</b>\nAPI keys  {'✅ ' + keys.source() if bingx.KEY and bingx.SECRET else '➖ not added'}\n\n"
-             "DEMO uses virtual VST money. REAL uses your own USDT.") + (f"\n\n⚠️ {note}" if note else "")
-    pick = lambda k, name, style=None: btn(f"✅ {name} (now)" if m == k else name, f"live:{k}", "success" if m == k else style)
-    await show(ctx, text, kb([pick("off", "OFF"), pick("demo", "🧪 DEMO"), pick("real", "💵 REAL", "danger")], [btn("💹 BingX orders", "zcd", "primary")],
-                             [btn(f"💵 Margin ${c['margin']:g}", "zcm", "primary"), btn(f"🎚 Leverage {c['lev']:g}x", "zcv", "primary")],
-                             [btn("🔌 Test BingX", "api", "primary"), btn("🔑 API keys", "keys", "primary")],
-                             [btn("🧯 Close all BingX trades", "live:close", "danger")] if n else [], [ADMIN]))
+            text += f"\n{a.capitalize()}  <b>{o}</b> open, <b>{r}</b> waiting limits"
+    if not (bingx.KEY and bingx.SECRET):
+        text += "\nAPI key  <b>not added</b>"
+    text += f"\n\n⚠️ {note}" if note else ""
+    pick = lambda k, name: btn(f"✅ {name}" if m == k else name, f"live:{k}", "success" if m == k else None)
+    await show(ctx, text, kb([pick("off", "OFF"), pick("demo", "DEMO"), pick("real", "REAL")], [btn("🔑 API key", "keys", "primary")],
+                             [btn("🧯 Close all BingX trades", "live:close", "danger")] if n else [], [btn("⬅️ Trading", "tr")]))
 
 
 def exchange_busy():
@@ -416,9 +448,9 @@ async def api_test(ctx, u, *_):
                 fail(name, e)
                 good = good and m != "demo"
     end = "Ready for DEMO." if good else "DEMO is not ready yet." if bingx.KEY else ""
-    await show(ctx, "🔌 <b>BingX connection test</b>\n\n" + "\n\n".join(out) + f"\n\n{end}\nBingX trading: <b>{mode_text()}</b>\n"
+    await show(ctx, "👑 Admin › 🛠 System › 🔌 <b>BingX test</b>\n\n" + "\n\n".join(out) + f"\n\n{end}\nBingX trading: <b>{mode_text()}</b>\n"
                f"<i>Checked {render.when(db.now_ms())}. No order was sent.</i>",
-               kb([btn("🔄 Test again", "api", "primary"), btn("⬅️ BingX trading", "live")]))
+               kb([btn("🔄 Test again", "api", "primary"), SYS]))
 
 
 PENDING = {}                # the API key is held in memory only while the secret is being asked for
@@ -428,8 +460,8 @@ async def keys_menu(ctx, u, act=None):
     PENDING.pop("key", None)
     ask(u["id"], "")
     if act in ("add", "del", "del!") and exchange_busy():
-        await pad(ctx, u, "live")
-        return await show(ctx, "Turn BingX trading OFF, wait a minute and close all BingX positions before changing the API keys.", kb([btn("⬅️ BingX trading", "live")]))
+        await pad(ctx, u, "tr")
+        return await show(ctx, "Turn BingX trading OFF, wait a minute and close all BingX positions before changing the API keys.", kb([btn("⬅️ BingX", "live")]))
     if act == "add":
         await pad(ctx, u, "keys")
         ask(u["id"], "key")
@@ -442,12 +474,12 @@ async def keys_menu(ctx, u, act=None):
     if act == "del!":
         keys.remove()
         db.put("live", {"mode": "off"})
-    await pad(ctx, u, "live")
+    await pad(ctx, u, "tr")
     have = f"✅ {keys.source()}, ending in <code>{esc(bingx.KEY[-4:])}</code>" if bingx.KEY else "➖ not added"
-    await show(ctx, f"🔑 <b>BingX API keys</b>\n\nStatus: {have}\n\nSaved keys are encrypted on your server and are not included in backups. "
+    await show(ctx, f"👑 Admin › 💹 Trading › 🏦 BingX › 🔑 <b>API key</b>\n\nStatus: {have}\n\nSaved keys are encrypted on your server and are not included in backups. "
                "If you change the bot token, add them again.",
                kb([btn("🔑 Replace keys" if bingx.KEY else "➕ Add keys", "keys:add", "success")],
-                  [btn("🗑 Remove keys", "keys:del", "danger")] if db.get("api") else [], [btn("🔌 Test", "api", "primary"), btn("⬅️ BingX trading", "live")]))
+                  [btn("🗑 Remove keys", "keys:del", "danger")] if db.get("api") else [], [btn("⬅️ BingX", "live")]))
 
 
 async def take_key(ctx, u, m, text):
@@ -483,9 +515,9 @@ async def take_key(ctx, u, m, text):
             keys.save(key, text)
             db.put("live", {"mode": "off"})
     if problem:
-        await pad(ctx, u, "live")
-        return await show(ctx, f"❌ <b>Keys not saved</b>\n\n{problem}", kb([btn("🔑 Try again", "keys:add", "primary"), btn("⬅️ BingX trading", "live")]))
-    await pad(ctx, u, "live")
+        await pad(ctx, u, "tr")
+        return await show(ctx, f"❌ <b>Keys not saved</b>\n\n{problem}", kb([btn("🔑 Try again", "keys:add", "primary"), btn("⬅️ BingX", "live")]))
+    await pad(ctx, u, "tr")
     await api_test(ctx, u)
 
 
@@ -528,12 +560,12 @@ async def restore(ctx, u, *_):
 # ---------------------------------------------------------------- routing
 
 USER = {"home": home, "set": settings, "tog": toggle, "keypad": keypad}
-OWNER_ONLY = {"adm": admin, "users": users, "user": user_, "chan": channel, "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu,
+OWNER_ONLY = {"adm": admin, "sys": system, "msgs": messages_room, "help": help_, "users": users, "user": user_, "chan": channel, "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu,
               "bcgo": bcgo, "live": live_menu, "backup": backup_btn, "api": api_test, "keys": keys_menu, "restore": restore,
               "pub": lambda c, u, *_: flip(c, u, "public")}
 USER.update(zc_ui.USER)
 OWNER_ONLY.update(zc_ui.OWNER_ONLY)
-zc_ui.show, zc_ui.pad, zc_ui.is_owner, zc_ui.animate = show, pad, is_owner, animate
+zc_ui.show, zc_ui.pad, zc_ui.is_owner, zc_ui.animate, zc_ui.admin = show, pad, is_owner, animate, admin
 
 
 def ensure_user(uid, name):
@@ -712,6 +744,9 @@ async def main():
         with db.tx():
             zc.split_overlaps()
             db.put("one_tf_v1", True)
+    if db.get("zc", {}).get("demo") is False:          # the old second switch for BingX orders is gone: keep them OFF
+        db.put("live", {"mode": "off"})
+        db.put("zc", {k: v for k, v in zc.cfg().items() if k != "demo"})
     if not db.get("chan_on_v1"):                        # one time only: owner asked to post everything to the connected channel
         db.put("zc", {**zc.cfg(), "chan": True})
         db.put("chan_on_v1", True)

@@ -18,7 +18,7 @@ TF = {"5m": (5 * MIN, "1h", 60 * MIN, 4000), "15m": (15 * MIN, "4h", 240 * MIN, 
       "30m": (30 * MIN, "6h", 360 * MIN, 2000), "1h": (60 * MIN, "1d", 1440 * MIN, 2000)}
 L2 = ("ARB OP STRK ZK IMX MNT POL MANTA TAIKO STX LINEA ALT CELO SKL CTSI MERL B2 SOPH ERA LAYER MOVE AEVO LUMIA CYBER "
       "RON XAI METIS HEMI ZORA MEGA PLUME CARV G ZKP CORE S AZTEC BARD FRAX LSK APEX DUSK ESPORTS SOON NIL BABY RIF").split()
-DEFAULT = {"start": 1000, "since": 0, "on": True, "demo": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
+DEFAULT = {"start": 1000, "since": 0, "on": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
 engines = {}
 done = {}
 health = {"scan": 0, "coins": 0, "error": "", "loading": ""}
@@ -325,7 +325,7 @@ async def loop():
                 db.put("zc_ready", True)
                 w = db.one("SELECT COUNT(*) n FROM zc_trades WHERE status='limit'")["n"]
                 db.queue({"k": "text", "chat": db.get("owner"), "text": f"🎯 <b>Zone Confirmation is running.</b>\n{health['coins']} coins, "
-                          f"{w} limit orders waiting now. Open 🎯 Zone signals to see them."})
+                          f"{w} limit orders waiting now. See 📈 Trades > ⏳ Limit orders."})
         except bingx.BxError as e:
             health["error"] = str(e)
             await asyncio.sleep(20)

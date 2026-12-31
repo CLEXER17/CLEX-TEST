@@ -19,17 +19,21 @@ Once half is booked, the trade counts as a win. A coin is traded on one timefram
 | `OWNER_ID` | your numeric Telegram ID |
 | `DATA_DIR` | `/data` |
 
-4. Use the EU West region and **1 replica**, then send `/start` to the bot. **Admin** must show `Storage ✅ volume`.
+4. Use the EU West region and **1 replica**, then send `/start` to the bot. **Admin > System** must show `SAFE Storage`.
 
 ## Use
-- **Stats / Day by day**: paper balance, growth, wins and losses
-- **Progress**: how close the paper results are to the goals below
-- **Zone settings**: margin and leverage (decimals such as 2.5 work), starting balance, timeframes, coins, alerts
-- **Backtest**: replays the current rules on recent BingX candles
-- **Admin > BingX trading**: OFF, DEMO or REAL. Add the key in **API keys**. Use a futures-only key, never one that can withdraw.
-- **Admin > Channel**: add the bot as administrator with Post and Edit messages. New limits, entries, results and the scoreboard are posted there. A cancelled limit sends no message, the old post is only marked.
-- **Admin > Broadcast**: one message to every user
-- **Settings**: images, animations and keypad on or off
+The bot is a house with four rooms:
+
+- 📈 **Trades**: limit orders, open trades, history, BingX orders, trade rules
+- 📊 **Results**: stats, day by day, progress, backtest
+- 👑 **Admin**: a dashboard of what is ON and OFF, then
+  - 💹 **Trading**: BingX (OFF, DEMO, REAL, API key), trade size (margin, leverage, paper balance), coins (scanner, timeframes, coin list)
+  - 💬 **Messages**: my alerts, channel, broadcast
+  - 👥 **Users**: allow, ban, open for everyone
+  - 🛠 **System**: problems, backup, BingX test, help
+- ⚙️ **Settings**: images, animations, keypad
+
+Use a futures-only API key, never one that can withdraw. For the channel, add the bot as administrator with Post and Edit messages.
 
 ## Real money
 REAL starts OFF and needs your confirmation in the bot. It follows the same rules as paper.

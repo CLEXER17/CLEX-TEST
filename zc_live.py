@@ -13,7 +13,6 @@ from decimal import ROUND_DOWN, Decimal
 import bingx
 import db
 import render
-import zc
 import zc_engine as Z
 
 log = logging.getLogger("zc_live")
@@ -41,7 +40,7 @@ def floor_to(x, places):
 
 
 def ready():
-    return mode() != "off" and zc.cfg()["demo"] and bool(bingx.KEY and bingx.SECRET)
+    return mode() != "off" and bool(bingx.KEY and bingx.SECRET)
 
 
 def active(*status, only=None):
