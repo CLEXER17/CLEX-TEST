@@ -120,6 +120,40 @@ async def add_exit(r, kind, price, qty, whole, name):
             tell(r, f"⚠️ BingX refused the {name} order: {render_safe(e)}. I keep trying.")
 
 
+def levels(r):
+    """Every price where this trade can have an exit order."""
+    return [r["sl"], r["entry"], way(r, Z.LOCK_SL), way(r, Z.PART_AT), r["tp"]]
+
+
+async def sweep(orders):
+    """Exit orders left from trades that already ended are cancelled, so they can never close a newer trade on the same coin.
+    Only orders at the price levels of this bot's own trades are touched."""
+    exits = [o for o in orders if str(o.get("type", "")).startswith(("STOP", "TAKE_PROFIT")) and float(o.get("stopPrice") or 0) > 0]
+    if not exits:
+        return
+    names = {o.get("symbol") for o in exits}
+    ended = [r for r in db.rows("SELECT * FROM zc_demo WHERE status='closed' AND acct=? AND closed>?", acct, db.now_ms() - 30 * 86_400_000)
+             if r["symbol"] in names]
+    live = active("rest", "open", only=acct)
+    for o in exits:
+        px, fits = float(o["stopPrice"]), lambda r: bool(orders_of(r, [o], "STOP") or orders_of(r, [o], "TAKE_PROFIT"))
+        old = [r for r in ended if fits(r)]
+        if not old:
+            continue
+        tick = 10 ** -int((await bingx.contracts())[o["symbol"]]["pricePrecision"])
+        at = lambda r: any(abs(px - x) <= max(tick, x * 1e-6) * 1.01 for x in levels(r))
+        if any(fits(r) and at(r) for r in live) or not any(at(r) for r in old):
+            continue
+        try:
+            await cancel(old[0], o["orderId"])
+            orders.remove(o)
+            log.info("%s: leftover %s order at %s cancelled", o["symbol"], o["type"], px)
+        except bingx.BxError as e:
+            if not missing(e):
+                health["error"] = f"{o['symbol']}: a leftover order could not be cancelled: {e}"
+                log.warning("%s", health["error"])
+
+
 async def close_now(r, why):
     db.put(f"zcexit:{r['id']}", why)
     try:
@@ -388,11 +422,13 @@ async def step():
 
 async def round_():
     rows, on = active("rest", "open", only=acct), ready() and mode() == acct
-    if not rows and not on:
+    recent = db.one("SELECT 1 x FROM zc_demo WHERE status='closed' AND acct=? AND closed>? LIMIT 1", acct, db.now_ms() - 600_000)
+    if not rows and not on and not recent:
         return
     d = await call("GET", "/openApi/swap/v2/trade/openOrders")   # orders first: a fill in between then looks unfinished, not lost
     orders = (d.get("orders") or []) if isinstance(d, dict) else d or []
     positions = await bingx.positions(acct)
+    await sweep(orders)
     price = await bingx.last_prices()
     todo = wanted(orders, positions, price) if on else []
     keep = {t["id"] for t in todo}
