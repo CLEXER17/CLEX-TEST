@@ -32,6 +32,13 @@ CREATE INDEX IF NOT EXISTS trades_open ON trades(status, mode);
 CREATE TABLE IF NOT EXISTS outbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER DEFAULT 0, body TEXT, tries INTEGER DEFAULT 0,
   due INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS zc_coins(symbol TEXT PRIMARY KEY, status TEXT DEFAULT 'on', pos INTEGER);
+CREATE TABLE IF NOT EXISTS zc_state(symbol TEXT, tf TEXT, body TEXT, PRIMARY KEY(symbol, tf));
+CREATE TABLE IF NOT EXISTS zc_trades(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, tf TEXT, side TEXT, status TEXT, entry REAL, sl REAL, tp REAL,
+  rr REAL, strength INTEGER, placed INTEGER, opened INTEGER, closed INTEGER, exit REAL, reason TEXT, net REAL,
+  fees REAL, r REAL, margin REAL, lev REAL, msg INTEGER, chan_msg INTEGER);
+CREATE INDEX IF NOT EXISTS zc_open ON zc_trades(status);
 """
 
 con = None

@@ -53,6 +53,10 @@ Defaults: 0.5% risk, 2 open positions, 1x isolated, 3% daily loss stop. Only the
 
 To check your keys, use **Admin > Exchange trading > Test BingX connection**. It is read-only.
 
+## Zone Confirmation (paper)
+Runs the CLEXER Zone Confirmation Pine rules on about 140 BingX coins, separate from S12. Open **Zone signals** in the bot.
+SL is 1.6 ATR and limits never expire by time. Margin, leverage, timeframes, coins and alerts are in **Zone settings**.
+
 ## Backup
 The bot sends you a database backup every day. To restore, send that `.db` file back to the bot.
 
@@ -67,6 +71,8 @@ The bot sends you a database backup every day. To restore, send that `.db` file 
 | `notify.py` | alerts, replies, pins, broadcasts |
 | `pads.py` | keypad for each section |
 | `keys.py` | encrypted BingX keys |
+| `zc_engine.py` | Zone Confirmation rules, same as the Pine script |
+| `zc.py`, `zc_ui.py` | zone scanner, paper trades and screens |
 | `db.py`, `bingx.py`, `tg.py` | storage, BingX API, Telegram API |
 
 Fonts in `assets` are Space Grotesk and JetBrains Mono (SIL Open Font License).

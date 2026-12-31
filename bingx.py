@@ -55,14 +55,16 @@ async def public(path, **p):
     raise err
 
 
-async def klines(symbol, limit=60, start=None, interval="15m"):
+async def klines(symbol, limit=60, start=None, interval="15m", end=None):
     p = dict(symbol=symbol, interval=interval, limit=limit)
     if start:
         p["startTime"] = start
         p["endTime"] = int(time.time() * 1000)
+    elif end:
+        p["endTime"] = end
     d = await public("/openApi/swap/v3/quote/klines", **p)
     out = {int(x["time"]): dict(t=int(x["time"]), o=float(x["open"]), h=float(x["high"]),
-                                l=float(x["low"]), c=float(x["close"])) for x in d or []}
+                                l=float(x["low"]), c=float(x["close"]), v=float(x.get("volume") or 0)) for x in d or []}
     return [out[k] for k in sorted(out)]
 
 
@@ -73,6 +75,11 @@ async def book(symbol):
     d = d.get("book_ticker", d)
     pick = lambda a, b: float(d.get(a) or d.get(b))
     return pick("bidPrice", "bid_price"), pick("askPrice", "ask_price")
+
+
+async def volumes():
+    """24-hour traded value in USDT for every contract."""
+    return {x["symbol"]: float(x.get("quoteVolume") or 0) for x in await public("/openApi/swap/v2/quote/ticker")}
 
 
 async def contracts():

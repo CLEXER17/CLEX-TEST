@@ -21,6 +21,8 @@ import pads
 import render
 import strategy as S
 import tg
+import zc
+import zc_ui
 from notify import esc, money
 from tg import btn, kb
 
@@ -110,6 +112,7 @@ async def home(ctx, u, *_):
     await show(ctx, text, kb(
         [btn("📈 Open trades", "open", "primary"), btn("📊 Stats", "stats", "primary")],
         [btn("🛰 Market now", "radar", "primary"), btn("📜 History", "hist:0", "primary")],
+        [btn("🎯 Zone signals", "zc", "success"), btn("⏳ Limit orders", "zcl:0", "success")],
         [btn("⚙️ Settings", "set"), btn("📘 Strategy", "rules")],
         [btn("⏹ Stop paper trading" if u["trading"] else "▶️ Start paper trading", "tog:trading:home",
              "danger" if u["trading"] else "success")],
@@ -776,13 +779,15 @@ async def restore(ctx, u, *_):
     f = await tg.call("getFile", file_id=st[8:])
     async with tg.session.get(f"{tg.BASE}/file/bot{tg.TOKEN}/{f['file_path']}") as r:
         data = await r.read()
-    async with engine.lock, live.lock:
+    async with engine.lock, live.lock, zc.lock:
         keep = {k: db.get(k) for k in ("offset", "bot_id", "api")}
         try:
             db.restore(data)
         except ValueError as e:
             return await show(ctx, str(e), kb([ADMIN]))
         db.run("DELETE FROM outbox")
+        zc.engines.clear()
+        zc.done.clear()
         for k, v in {**keep, "owner": OWNER, "live": {**live.cfg(), "mode": "off"}}.items():
             db.put(k, v)
         ensure_user(OWNER, "Owner")
@@ -797,6 +802,11 @@ USER = {"home": home, "open": open_trades, "hist": history, "stats": stats, "rad
 OWNER_ONLY = {"adm": admin, "coins": coins, "coin": coin, "coinadd": coinadd, "users": users, "user": user_, "chan": channel,
               "chanset": connect_channel, "bc": broadcast, "bcm": bc_menu, "bcgo": bcgo, "live": live_menu, "backup": backup_btn, "api": api_test, "keys": keys_menu, "cap": capital,
               "restore": restore, "pub": lambda c, u, *_: flip(c, u, "public"), "pause": lambda c, u, *_: flip(c, u, "paused")}
+
+
+USER.update(zc_ui.USER)
+OWNER_ONLY.update(zc_ui.OWNER_ONLY)
+zc_ui.show, zc_ui.pad, zc_ui.is_owner = show, pad, is_owner
 
 
 def ensure_user(uid, name):
@@ -877,6 +887,8 @@ async def on_message(m):
             db.put("bc", {"chat": m["chat"]["id"], "mid": m["message_id"], "pin": False})
             await tg.call("copyMessage", chat_id=uid, from_chat_id=m["chat"]["id"], message_id=m["message_id"])
             return await bc_menu(ctx, u)
+        if st == "zccoin" and text:
+            return await zc_ui.add(ctx, u, text)
         if st == "coin":
             return await add_coins(ctx, u, text)
         if st == "chan" and text:
@@ -1004,7 +1016,7 @@ async def main():
         db.queue({"k": "text", "chat": OWNER, "text": f"🟢 <b>CLEXER S12 is online.</b> {n} trades in storage." if storage_ok() else
                   "🚨 <b>No Railway volume is connected.</b>\nAll data will be lost on the next redeploy. Add a volume with mount path <code>/data</code> to this service."})
         log.info("Started @%s, data in %s", me.get("username"), db.DATA_DIR)
-        jobs = [asyncio.create_task(j) for j in (updates(), notify.loop(), engine.scan_loop(), engine.paper_loop(POLL), live.loop(), daily_backup())]
+        jobs = [asyncio.create_task(j) for j in (updates(), notify.loop(), engine.scan_loop(), engine.paper_loop(POLL), live.loop(), daily_backup(), zc.loop())]
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)

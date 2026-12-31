@@ -10,6 +10,7 @@ import db
 import render
 import strategy as S
 import tg
+import zc
 
 log = logging.getLogger("notify")
 cache = {}                 # (kind, signal, mode) -> Telegram file_id, so each image is uploaded once
@@ -156,6 +157,8 @@ async def deliver(b):
         db.put("bc_ok", db.get("bc_ok", 0) + 1)
     elif b["k"] == "bcdone":
         await tg.send(b["chat"], f"📣 Broadcast finished. Delivered to <b>{db.get('bc_ok', 0)}</b> of {b['total']}.")
+    elif b["k"] == "zc":
+        await zc.send_alert(b)
     else:
         await trade_alert(b)
 
@@ -173,7 +176,7 @@ async def loop():
             except tg.TgError as e:
                 last_error.update(t=time.time(), text=str(e))
                 if e.code == 403 and body.get("to") != "chan":
-                    uid = body.get("chat") or (db.trade(body["trade"]) or {}).get("user_id")
+                    uid = body.get("chat") or (db.get("owner") if body["k"] == "zc" else None) or (db.trade(body["trade"]) or {}).get("user_id")
                     db.run("UPDATE users SET blocked=1 WHERE id=?", uid)
                 elif e.code in (0, 429) or e.code >= 500:           # Telegram or network trouble: keep trying
                     db.run("UPDATE outbox SET tries=tries+1, due=? WHERE id=?",

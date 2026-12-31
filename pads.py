@@ -39,10 +39,15 @@ def layout(sec, u, owner):
         return [[("✖️ Cancel", "adm", "danger")]]
     if owner and sec == "keys":
         return [[("✖️ Cancel key setup", "live", "danger")]]
+    if sec == "zc" or (owner and sec == "zcs"):
+        return [[("⏳ Limit orders", "zcl:0", "success"), ("📈 Zone trades", "zct:0", "primary")],
+                [("📊 Zone results", "zcr", "primary"), ("📘 Zone rules", "zci", None)],
+                ([("⚙️ Zone settings", "zcs", None)] if owner else []) + [HOME]]
     if owner and sec == "back":
         return [[ADM, HOME]]
     return [[("📈 Open trades", "open", "primary"), ("📊 Stats", "stats", "primary")],
             [("🛰 Market now", "radar", "primary"), ("📜 History", "hist:0", "primary")],
+            [("🎯 Zone signals", "zc", "success"), ("⏳ Limit orders", "zcl:0", "success")],
             [("⚙️ Settings", "set", None), ("📘 Strategy", "rules", None)],
             [("⏹ Stop paper trading", "tog:trading:home", "danger") if u["trading"] else
              ("▶️ Start paper trading", "tog:trading:home", "success")],
@@ -51,7 +56,7 @@ def layout(sec, u, owner):
 
 NAMES = {"main": "🏠 Main menu", "set": "⚙️ Settings", "bal": "💵 Starting balance", "lev": "🎚 Leverage", "mult": "📐 Position size",
          "adm": "👑 Admin", "live": "💹 Exchange trading", "coins": "🪙 Coins", "chan": "📢 Channel", "input": "✏️ Waiting for your message",
-         "keys": "🔑 API key setup", "back": "👑 Admin"}
+         "keys": "🔑 API key setup", "back": "👑 Admin", "zc": "🎯 Zone signals", "zcs": "🎯 Zone signals"}
 
 
 def find(text, u, owner):

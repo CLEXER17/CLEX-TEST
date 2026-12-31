@@ -56,7 +56,7 @@ def card(t, candles, closed=False, shown=None):
     done = closed and (shown is None or shown >= len(candles))
     x = tag(d, 56, 52, t["side"], UP if long else DOWN)
     d.text((x + 24, 79), t["symbol"].replace("-USDT", ""), font=font("bold", 58), fill=TEXT, anchor="lm")
-    d.text((W - 56, 79), f"{label(t)}  15m", font=font("medium", 30), fill=MUTE, anchor="rm")
+    d.text((W - 56, 79), f"{label(t)}  {t.get('tf', '15m')}", font=font("medium", 30), fill=MUTE, anchor="rm")
 
     top, bot, left, right = 170, 740, 56, W - 210
     see = candles if shown is None else candles[:shown]
@@ -109,11 +109,15 @@ def card(t, candles, closed=False, shown=None):
         mins = max(0, (t["closed"] - t["opened"]) // 60000)
         facts = [("Account", f"{t['pct']:+.2f}%" if t["pct"] is not None else "-"),
                  ("Exit", price(t["exit"])), ("Held", f"{mins // 60}h {mins % 60:02d}m")]
+        if "rr" in t:
+            facts[0] = ("R:R", f"1:{t['rr']:.1f}")
     else:
         risk = 100 * abs(t["entry"] - t["sl"]) / t["entry"]
-        d.text((56, 812), "Entry", font=font("medium", 36), fill=MUTE, anchor="lm")
+        d.text((56, 812), t.get("head", "Entry"), font=font("medium", 36), fill=MUTE, anchor="lm")
         d.text((52, 900), price(t["entry"]), font=font("bold", 104), fill=TEXT, anchor="lm")
         facts = [("Stop", f"{risk:.2f}%"), ("Target", f"{2 * risk:.2f}%"), ("Time limit", "4h 00m")]
+        if "rr" in t:
+            facts = [("Stop", f"{risk:.2f}%"), ("Target", f"{risk * t['rr']:.2f}%"), ("R:R", f"1:{t['rr']:.1f}")]
     for i, (k, v) in enumerate(facts):
         y = 818 + i * 54
         d.text((690, y), k, font=font("medium", 30), fill=MUTE, anchor="lm")
