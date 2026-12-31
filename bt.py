@@ -1,0 +1,160 @@
+"""Backtest: replays the live rules on recent BingX candles, with and without the 50% / 75% trade management.
+Uses its own engines, so running it never touches the live scanner or the paper account."""
+import asyncio
+import logging
+
+import bingx
+import db
+import render
+import zc
+import zc_engine as Z
+
+log = logging.getLogger("bt")
+state = {"busy": False, "step": "", "error": "", "part": 0}
+
+
+def trades_of(sym, tf, events, price):
+    """Pair every entry with its exit. A trade still open at the end is valued at the last price."""
+    ms, out, live = zc.TF[tf][0], [], {}
+    for ev, x in events:
+        k = x["side"]
+        if ev in (Z.FILL, Z.FILL_SL):
+            live[k] = dict(symbol=sym, tf=tf, side=k, start=x["t"], end=None, entry=x["entry"], sl=x["sl"], tp=x["tp"], rr=x["rr"], stage=0)
+        elif ev in (Z.PART, Z.LOCK) and k in live:
+            live[k]["stage"] = 1 if ev == Z.PART else 2
+        if ev in (Z.TP, Z.SL, Z.FILL_SL) and k in live:
+            out.append(dict(live.pop(k), end=x["t"] + ms, r=x["r"], stage=x["stage"]))
+    for t in live.values():
+        move = (price - t["entry"]) / (t["entry"] - t["sl"])               # in R, same sign rule for longs and shorts
+        t["r"] = move if not t["stage"] else 0.5 * Z.PART_AT * t["rr"] + 0.5 * move
+        out.append(t)
+    return out
+
+
+def one_timeframe(trades, ms_of):
+    """The live safety rule: while a coin is traded on one timeframe, entries on the other are signals only."""
+    kept = []
+    for t in sorted(trades, key=lambda t: (t["start"] + ms_of[t["tf"]], ms_of[t["tf"]])):
+        if not any(k["symbol"] == t["symbol"] and k["tf"] != t["tf"] and k["start"] < t["start"] + ms_of[t["tf"]]
+                   and (k["end"] is None or k["end"] > t["start"]) for k in kept):
+            kept.append(t)
+    return kept
+
+
+def measure(trades, margin, lev, start):
+    value = margin * lev
+    for t in trades:
+        t["net"] = value * abs(t["entry"] - t["sl"]) / t["entry"] * t["r"] - 2 * Z.FEE / 100 * value
+    done = sorted((t for t in trades if t["end"]), key=lambda t: t["end"])
+    run = [t for t in trades if not t["end"]]
+    net = peak = dd = 0
+    streak = worst = 0
+    for t in done:
+        net += t["net"]
+        peak = max(peak, net)
+        dd = max(dd, peak - net)
+        streak = 0 if t["net"] > 0 or t["stage"] else streak + 1
+        worst = max(worst, streak)
+    gain, loss = sum(t["net"] for t in done if t["net"] > 0), -sum(t["net"] for t in done if t["net"] <= 0)
+    marks = sorted([(t["start"], 1) for t in trades] + [(t["end"], -1) for t in done], key=lambda m: (m[0], m[1]))
+    now = most = 0
+    for _, d in marks:
+        now += d
+        most = max(most, now)
+    n, wins = len(done), sum(1 for t in done if t["net"] > 0 or t["stage"])
+    half = [0, 0]
+    if done:
+        middle = (done[0]["end"] + done[-1]["end"]) / 2
+        for t in done:
+            half[t["end"] > middle] += t["net"]
+    return dict(n=n, wins=wins, wr=100 * wins / n if n else 0, net=net, pf=gain / loss if loss else None, dd=dd, dd_pct=100 * dd / start,
+                avg=net / n if n else 0, streak=worst, open=len(run), running=sum(t["net"] for t in run), most=most, half=half)
+
+
+async def run():
+    """Returns {True: result with trade management, False: without it}."""
+    c = zc.cfg()
+    coins = [r["symbol"] for r in db.rows("SELECT symbol FROM zc_coins WHERE status='on' ORDER BY pos")]
+    tfs = c["tfs"] or ["5m", "15m"]
+    all_, gate, done, bad = {True: [], False: []}, asyncio.Semaphore(4), 0, 0
+    first = {}
+
+    async def one(sym, tf):
+        nonlocal done, bad
+        ms, hi, hms, count = zc.TF[tf]
+        async with gate:
+            try:
+                now = db.now_ms()
+                bars = [x for x in await zc.history(sym, tf, ms, 0, count) if x["t"] + ms <= now]
+                hbars = [x for x in await zc.history(sym, hi, hms, 0, 1000) if x["t"] + hms <= now]
+                if len(bars) > 100:
+                    first[tf] = min(first.get(tf, bars[0]["t"]), bars[0]["t"])
+                    for manage in (True, False):
+                        ev = await asyncio.to_thread(Z.Engine(ms, hms, manage=manage).feed, bars, hbars)
+                        all_[manage] += trades_of(sym, tf, ev, bars[-1]["c"])
+            except bingx.BxError as e:
+                bad += 1
+                log.warning("%s %s: %s", sym, tf, e)
+            done += 1
+            state.update(step=f"{done} of {len(coins) * len(tfs)} charts checked", part=done / (len(coins) * len(tfs)))
+    await asyncio.gather(*(one(s, tf) for tf in tfs for s in coins))
+    ms_of = {tf: v[0] for tf, v in zc.TF.items()}
+    out = {}
+    for manage in (True, False):
+        kept = one_timeframe(all_[manage], ms_of)
+        out[manage] = measure(kept, c["margin"], c["lev"], c["start"])
+        out[manage]["tf"] = {tf: measure([t for t in kept if t["tf"] == tf], c["margin"], c["lev"], c["start"]) for tf in tfs}
+    out["first"], out["end"] = {tf: first[tf] for tf in tfs if tf in first}, db.now_ms()
+    out["coins"], out["bad"], out["cfg"] = len(coins), bad, c
+    return out
+
+
+def report(x):
+    a, b, c = x[True], x[False], x["cfg"]
+    cash = lambda v: f"{'-' if v < 0 else '+'}${abs(v):,.2f}"
+    pf = lambda r: f"{r['pf']:.2f}" if r["pf"] is not None else "-"
+    ok = lambda v: "✅" if v else "❌"
+    s = (f"🔬 <b>Backtest</b>  ·  {render.when(db.now_ms())}\n{x['coins']} coins"
+         + "".join(f"\n{tf.upper()}: {render.when(t)} to {render.when(x['end'])} ({(x['end'] - t) / 86_400_000:.0f} days)" for tf, t in x["first"].items())
+         + f"\n${c['margin']:g} margin at {c['lev']:g}x, after 0.05% cost per side\n\n"
+         f"<b>Your rules now</b> (half at 50%, SL moves)\nClosed trades  <b>{a['n']}</b>\nWin rate  <b>{a['wr']:.0f}%</b>\n"
+         f"Net  <b>{cash(a['net'])}</b>\nStill open  {a['open']} trades, {cash(a['running'])}\nProfit factor  <b>{pf(a)}</b>\n"
+         f"Average trade  <b>{cash(a['avg'])}</b>\nMax drawdown  <b>${a['dd']:,.2f}</b>  ({a['dd_pct']:.0f}% of ${c['start']:,.0f})\n"
+         f"Longest losing run  {a['streak']} trades\nMost open at once  {a['most']}  (margin ${a['most'] * c['margin']:,.0f})\n"
+         f"First half  {cash(a['half'][0])}  ·  second half  {cash(a['half'][1])}\n")
+    for tf, r in a["tf"].items():
+        s += f"{tf.upper()}: {r['n']} trades, {r['wr']:.0f}% wins, PF {pf(r)}, {cash(r['net'])}\n"
+    s += (f"\n<b>Old rules</b> (no half, SL fixed)\n{b['n']} trades, {b['wr']:.0f}% wins, PF {pf(b)}, net {cash(b['net'])}, "
+          f"open {cash(b['running'])}, drawdown ${b['dd']:,.2f}\n\n<b>Ready for real money?</b>\n"
+          f"{ok(a['n'] >= 200)} 200 or more trades\n{ok((a['pf'] or 0) >= 1.3)} Profit factor 1.3 or more\n{ok(a['avg'] > 0)} Average trade in profit\n"
+          f"{ok(a['dd_pct'] <= 20)} Drawdown under 20% of balance\n{ok(min(a['half']) > 0)} Both halves in profit\n\n"
+          "<i>Past candles only. Slippage and funding are not included, so real results are usually a little worse.</i>")
+    if x["bad"]:
+        s += f"\n<i>{x['bad']} charts could not be loaded.</i>"
+    return s
+
+
+async def run_and_report():
+    if state["busy"]:
+        return
+    state.update(busy=True, step="Starting", error="", part=0)
+    try:
+        text = report(await run())
+        db.put("bt", {"t": db.now_ms(), "text": text})
+        db.queue({"k": "text", "chat": db.get("owner"), "text": text}, 1)
+    except Exception as e:
+        log.exception("backtest failed")
+        state["error"] = type(e).__name__
+    finally:
+        state["busy"] = False
+
+
+async def first_run():
+    """Runs once by itself after this update, when the scanner has finished loading."""
+    while not db.get("bt_first") and not (db.get("zc_ready") and zc.health["scan"] and not zc.health["loading"]):
+        await asyncio.sleep(5)
+    if not db.get("bt_first"):
+        await asyncio.sleep(20)
+        await run_and_report()
+        db.put("bt_first", True)
+    await asyncio.Event().wait()                                           # stay alive: main stops when any job ends

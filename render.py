@@ -129,37 +129,6 @@ def card(t, candles, closed=False, shown=None):
     return im
 
 
-def market_card(rows, closed_ms):
-    """rows: [(coin, price or None, rsi, rsi_14_ago, side or None)]. Fixed columns, so any phone font is fine."""
-    W, top, row = 1080, 250, 84
-    H = top + row * len(rows) + 110
-    im = Image.new("RGB", (W, H), BG)
-    d = ImageDraw.Draw(im)
-    d.text((56, 72), "Market now", font=font("bold", 58), fill=TEXT, anchor="lm")
-    d.text((W - 56, 72), "15m close", font=font("medium", 32), fill=MUTE, anchor="rm")
-    cols = ((56, "Coin", "lm"), (500, "Price", "rm"), (670, "RSI now", "rm"), (850, "14 ago", "rm"), (W - 56, "Setup", "rm"))
-    for x, name, a in cols:
-        d.text((x, 190), name, font=font("medium", 30), fill=MUTE, anchor=a)
-    d.line((56, 225, W - 56, 225), fill=GRID, width=3)
-    for i, (coin, p, r, old, side) in enumerate(rows):
-        y = top + i * row + row // 2 - 10
-        if side:
-            d.rectangle((32, y - 38, W - 32, y + 38), fill=mix(BG, UP if side == "LONG" else DOWN, 0.18))
-        d.text((56, y), coin[:9], font=font("bold", 38), fill=TEXT, anchor="lm")
-        if p is None:
-            d.text((500, y), "no data", font=font("medium", 32), fill=AMBER, anchor="rm")
-        else:
-            d.text((500, y), price(p), font=font("mono", 36), fill=TEXT, anchor="rm")
-            d.text((670, y), f"{r:.1f}", font=font("mono", 36), fill=UP if r < 42 else DOWN if r > 58 else TEXT, anchor="rm")
-            d.text((850, y), f"{old:.1f}", font=font("mono", 36), fill=MUTE, anchor="rm")
-            d.text((W - 56, y), side or "-", font=font("bold", 34), fill={"LONG": UP, "SHORT": DOWN}.get(side, MUTE), anchor="rm")
-        if i:
-            d.line((56, y - row // 2, W - 56, y - row // 2), fill=GRID, width=1)
-    d.text((56, H - 48), "CLEXER", font=font("bold", 32), fill=TEXT, anchor="lm")
-    d.text((W - 56, H - 48), when(closed_ms), font=font("medium", 28), fill=MUTE, anchor="rm")
-    return png(im)
-
-
 def png(im):
     b = io.BytesIO()
     im.save(b, "PNG")
@@ -174,32 +143,8 @@ def exit_card(t, candles):
     return png(card(t, candles, closed=True))
 
 
-def exit_replay(t, candles):
-    """Candle-by-candle replay from entry to exit, ending on the result."""
-    at = next((i for i, c in enumerate(candles) if c["t"] >= t["opened"]), len(candles) - 1)
-    frames = [card(t, candles, True, i) for i in range(max(1, at - 3), len(candles))] + [card(t, candles, True)]
-    frames = [f.resize((720, 720), Image.LANCZOS) for f in frames]
-    pal = frames[-1].quantize(128, method=Image.Quantize.MEDIANCUT)
-    frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
-    b = io.BytesIO()
-    frames[0].save(b, "GIF", save_all=True, append_images=frames[1:],
-                   duration=[140] * (len(frames) - 1) + [4000], loop=0)
-    return b.getvalue()
-
-
-def stats_card(name, s, start, balance, target=200):
-    W = 1080
-    im = Image.new("RGB", (W, W), BG)
-    d = ImageDraw.Draw(im)
-    ret = 100 * (balance / start - 1) if start else 0
-    col = UP if ret >= 0 else DOWN
-    d.text((56, 80), "S12 paper account", font=font("medium", 38), fill=MUTE, anchor="lm")
-    d.text((W - 56, 80), name[:18], font=font("medium", 34), fill=MUTE, anchor="rm")
-    d.text((52, 190), f"${balance:,.2f}", font=font("bold", 112), fill=TEXT, anchor="lm")
-    d.text((56, 285), f"{ret:+.2f}% from ${start:,.2f}", font=font("medium", 38), fill=col, anchor="lm")
-    x0, y0, x1, y1 = 56, 345, W - 56, 640
-    d.rectangle((x0, y0, x1, y1), fill=PANEL)
-    c = s["curve"]
+def draw_curve(im, d, c, box, col, part=1.0):
+    x0, y0, x1, y1 = box
     if len(c) > 1:
         lo, hi = min(c), max(c)
         pad = (hi - lo) * 0.12 or 1
@@ -207,6 +152,13 @@ def stats_card(name, s, start, balance, target=200):
         P = [(x0 + i * (x1 - x0) / (len(c) - 1), y1 - (v - lo) / (hi - lo) * (y1 - y0)) for i, v in enumerate(c)]
         big = im.crop((x0, y0, x1, y1)).resize(((x1 - x0) * 2, (y1 - y0) * 2))
         g = ImageDraw.Draw(big)
+        if part < 1:                                                       # cut the line at `part` of its width
+            end = x0 + (x1 - x0) * part
+            keep = [p for p in P if p[0] <= end]
+            if len(keep) < len(P):
+                (ax, ay), (bx, by) = keep[-1], P[len(keep)]
+                keep.append((end, ay + (by - ay) * (end - ax) / (bx - ax)))
+            P = keep
         Q = [((x - x0) * 2, (y - y0) * 2) for x, y in P]
         g.polygon(Q + [(Q[-1][0], big.height), (Q[0][0], big.height)], fill=mix(PANEL, col, 0.2))
         g.line(Q, fill=col, width=8, joint="curve")
@@ -214,18 +166,99 @@ def stats_card(name, s, start, balance, target=200):
     else:
         d.text(((x0 + x1) / 2, (y0 + y1) / 2), "The curve starts after the first closed trade",
                font=font("medium", 32), fill=MUTE, anchor="mm")
-    cells = [("Win rate", f"{s['wr']:.0f}%"), ("Profit factor", f"{s['pf']:.2f}" if s["pf"] else "-"),
-             ("Max drawdown", f"{s['dd']:.2f}%"), ("Per trade", f"{s['exp']:+.3f}%")]
+
+
+def zone_image(s, part=1.0):
+    """part: how much of the curve is drawn, for the animation."""
+    W = 1080
+    im = Image.new("RGB", (W, W), BG)
+    d = ImageDraw.Draw(im)
+    cash = lambda x: f"{'-' if x < 0 else '+'}${abs(x):,.2f}"
+    col = UP if s["total"] >= 0 else DOWN
+    d.text((56, 80), "Paper balance", font=font("medium", 38), fill=MUTE, anchor="lm")
+    d.text((W - 56, 80), "PAPER", font=font("medium", 34), fill=MUTE, anchor="rm")
+    d.text((52, 190), f"${s['start'] + s['total'] * part:,.2f}", font=font("bold", 112), fill=TEXT, anchor="lm")
+    d.text((56, 285), f"{cash(s['total'])}  ({s['grow']:+.2f}%) from ${s['start']:,.2f}", font=font("medium", 38), fill=col, anchor="lm")
+    box = (56, 345, W - 56, 640)
+    d.rectangle(box, fill=PANEL)
+    c = s["curve"] + ([s["balance"]] if s["open"] else [])
+    draw_curve(im, d, c, box, col, part)
+    cells = [("Win rate", f"{s['wr']:.0f}%"), ("Margin in use", f"${s['margin']:,.0f}"), ("Open trades", str(s["open"])),
+             ("Max drawdown", f"${s['dd']:,.2f}")]
     for i, (k, v) in enumerate(cells):
-        x = 56 + i * 246
-        d.text((x, 700), k, font=font("medium", 28), fill=MUTE, anchor="lm")
-        d.text((x, 752), v, font=font("bold", 46), fill=TEXT, anchor="lm")
-    d.text((56, 850), f"{s['n']} of {target} closed trades", font=font("medium", 34), fill=TEXT, anchor="lm")
-    d.rounded_rectangle((56, 885, W - 56, 911), 13, fill=GRID)
-    if s["n"]:
-        d.rounded_rectangle((56, 885, 56 + max(26, (W - 112) * min(1, s["n"] / target)), 911), 13, fill=AMBER)
+        d.text((56 + i * 246, 700), k, font=font("medium", 28), fill=MUTE, anchor="lm")
+        d.text((56 + i * 246, 752), v, font=font("bold", 44), fill=TEXT, anchor="lm")
+    d.text((56, 850), f"{s['wins']} wins", font=font("medium", 34), fill=UP, anchor="lm")
+    d.text((W - 56, 850), f"{s['losses']} losses", font=font("medium", 34), fill=DOWN, anchor="rm")
+    d.rectangle((56, 885, W - 56, 911), fill=DOWN if s["losses"] else GRID)
+    if s["wins"]:
+        d.rectangle((56, 885, 56 + (W - 112) * s["wins"] / s["n"] * part, 911), fill=UP)
     d.line((56, 990, W - 56, 990), fill=GRID, width=2)
     d.text((56, 1030), "CLEXER", font=font("bold", 32), fill=TEXT, anchor="lm")
-    d.text((W - 56, 1030), dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST"), font=font("medium", 27),
-           fill=MUTE, anchor="rm")
-    return png(im)
+    d.text((W - 56, 1030), dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST"), font=font("medium", 27), fill=MUTE, anchor="rm")
+    return im
+
+
+def zone_card(s):
+    return png(zone_image(s))
+
+
+def gif(frames, step=70, hold=6000):
+    """Frames to a GIF that plays once per loop and rests on the last picture."""
+    frames = [f.resize((720, 720), Image.LANCZOS) for f in frames]
+    pal = frames[-1].quantize(128, method=Image.Quantize.MEDIANCUT)
+    frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    b = io.BytesIO()
+    frames[0].save(b, "GIF", save_all=True, append_images=frames[1:], duration=[step] * (len(frames) - 1) + [hold], loop=0)
+    return b.getvalue()
+
+
+def ease(n):
+    return [1 - (1 - i / n) ** 3 for i in range(1, n + 1)]
+
+
+def zone_anim(s):
+    return gif([zone_image(s, p) for p in ease(18)])
+
+
+def exit_replay(t, candles):
+    """Candle-by-candle replay from entry to exit, ending on the result."""
+    at = next((i for i, c in enumerate(candles) if c["t"] >= t["opened"]), len(candles) - 1)
+    a, b = max(1, at - 3), len(candles)
+    every = max(1, -(-(b - a) // 36))
+    return gif([card(t, candles, True, i) for i in range(a, b, every)] + [card(t, candles, True)], 130, 5000)
+
+
+def ready_image(r, part=1.0):
+    W = 1080
+    im = Image.new("RGB", (W, W), BG)
+    d = ImageDraw.Draw(im)
+    full = r["percent"] >= 100
+    d.text((56, 80), "Strategy progress", font=font("medium", 38), fill=MUTE, anchor="lm")
+    d.text((W - 56, 80), "PAPER", font=font("medium", 34), fill=MUTE, anchor="rm")
+    d.text((52, 200), f"{r['percent'] * part:.0f}%", font=font("bold", 150), fill=UP if full else TEXT, anchor="lm")
+    d.text((W - 56, 215), r["level"], font=font("bold", 44), fill=UP if full else AMBER, anchor="rm")
+    d.rounded_rectangle((56, 310, W - 56, 358), 24, fill=GRID)
+    if r["percent"] * part >= 1:
+        d.rounded_rectangle((56, 310, 56 + max(48, (W - 112) * r["percent"] / 100 * part), 358), 24, fill=UP if full else AMBER)
+    for i, (name, now, goal, score) in enumerate(r["rows"]):
+        y = 440 + i * 106
+        ok = score >= 1
+        d.text((56, y), name, font=font("medium", 34), fill=TEXT, anchor="lm")
+        d.text((W - 56, y), now, font=font("bold", 36), fill=UP if ok else TEXT, anchor="rm")
+        d.rounded_rectangle((56, y + 30, W - 56, y + 44), 7, fill=GRID)
+        if score * part > 0.02:
+            d.rounded_rectangle((56, y + 30, 56 + (W - 112) * min(1, score) * part, y + 44), 7, fill=UP if ok else AMBER)
+        d.text((56 + 470, y), goal, font=font("medium", 28), fill=MUTE, anchor="lm")
+    d.line((56, 990, W - 56, 990), fill=GRID, width=2)
+    d.text((56, 1030), "CLEXER", font=font("bold", 32), fill=TEXT, anchor="lm")
+    d.text((W - 56, 1030), dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST"), font=font("medium", 27), fill=MUTE, anchor="rm")
+    return im
+
+
+def ready_card(r):
+    return png(ready_image(r))
+
+
+def ready_anim(r):
+    return gif([ready_image(r, p) for p in ease(20)])

@@ -5,10 +5,8 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
-import strategy as S
-
 DATA_DIR = os.getenv("DATA_DIR") or os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "./data"
-PATH = os.path.join(DATA_DIR, "clexer_s12.db")
+PATH = os.path.join(DATA_DIR, "clexer_s12.db")    # first name of the file, kept so existing data is found
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
@@ -18,17 +16,6 @@ CREATE TABLE IF NOT EXISTS users(
   mult REAL DEFAULT 1, run INTEGER DEFAULT 1, trading INTEGER DEFAULT 1, alerts INTEGER DEFAULT 1,
   images INTEGER DEFAULT 1, anim INTEGER DEFAULT 1, pin INTEGER DEFAULT 0,
   state TEXT DEFAULT '', skipped INTEGER DEFAULT 0, created INTEGER);
-CREATE TABLE IF NOT EXISTS coins(symbol TEXT PRIMARY KEY, status TEXT DEFAULT 'on', pos INTEGER);
-CREATE TABLE IF NOT EXISTS signals(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, side TEXT, t INTEGER, price REAL, atr REAL,
-  rsi REAL, rsi_old REAL, bid REAL, ask REAL, UNIQUE(symbol, t));
-CREATE TABLE IF NOT EXISTS trades(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, run INTEGER, mode TEXT, signal_id INTEGER,
-  symbol TEXT, side TEXT, entry REAL, sl REAL, tp REAL, atr REAL, qty REAL, notional REAL, margin REAL,
-  lev INTEGER, risk REAL, opened INTEGER, status TEXT, exit REAL, closed INTEGER, reason TEXT,
-  net REAL, fees REAL, r REAL, pct REAL, bal_after REAL, msg INTEGER, chan_msg INTEGER,
-  one_r INTEGER DEFAULT 0, coid TEXT, position_id TEXT, UNIQUE(user_id, mode, signal_id));
-CREATE INDEX IF NOT EXISTS trades_open ON trades(status, mode);
 CREATE TABLE IF NOT EXISTS outbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER DEFAULT 0, body TEXT, tries INTEGER DEFAULT 0,
   due INTEGER DEFAULT 0);
@@ -58,15 +45,12 @@ def connect():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=FULL")
     con.executescript(SCHEMA)
+    if "acct" not in {r[1] for r in con.execute("PRAGMA table_info(zc_demo)")}:
+        con.execute("ALTER TABLE zc_demo ADD COLUMN acct TEXT DEFAULT 'demo'")     # demo or real
     have = {r[1] for r in con.execute("PRAGMA table_info(zc_trades)")}
     for col, kind in (("stage", "INTEGER DEFAULT 0"), ("cur_sl", "REAL")):    # databases made by the first version
         if col not in have:
             con.execute(f"ALTER TABLE zc_trades ADD COLUMN {col} {kind}")
-    if get("seeded") is None:
-        with tx():
-            for i, c in enumerate(S.COINS):
-                con.execute("INSERT OR IGNORE INTO coins(symbol,pos) VALUES(?,?)", (c, i))
-            put("seeded", 1)
 
 
 @contextmanager
@@ -111,14 +95,6 @@ def set_user(uid, **kw):
     con.execute(f"UPDATE users SET {','.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), uid))
 
 
-def set_trade(tid, **kw):
-    con.execute(f"UPDATE trades SET {','.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), tid))
-
-
-def trade(tid):
-    return one("SELECT * FROM trades WHERE id=?", tid)
-
-
 def queue(body, prio=0):
     con.execute("INSERT INTO outbox(prio,body) VALUES(?,?)", (prio, json.dumps(body)))
 
@@ -152,7 +128,7 @@ def restore(data):
         test = sqlite3.connect(p)
         ok = test.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         names = {r[0] for r in test.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table in ("kv", "users", "coins", "signals", "trades", "outbox"):
+        for table in ("kv", "users", "outbox"):
             have = {r[1] for r in test.execute(f"PRAGMA table_info({table})")}
             want = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             ok = ok and table in names and want <= have
@@ -161,7 +137,7 @@ def restore(data):
             raise ValueError
     except (sqlite3.DatabaseError, ValueError):
         os.remove(p)
-        raise ValueError("That file is not a valid CLEXER S12 backup.")
+        raise ValueError("That file is not a valid CLEXER backup.")
     with open(PATH + ".before_restore", "wb") as f:
         f.write(backup())
     con.close()
@@ -170,29 +146,6 @@ def restore(data):
             os.remove(PATH + ext)
     os.replace(p, PATH)
     connect()
-
-
-def stats(uid, run_no=None, mode="paper"):
-    u = user(uid)
-    q = "SELECT * FROM trades WHERE user_id=? AND mode=? AND status='closed'"
-    a = [uid, mode]
-    if mode == "paper":
-        q += " AND run=?"
-        a.append(run_no or u["run"])
-    t = rows(q + " ORDER BY closed,id", *a)
-    wins = [x for x in t if x["net"] > 0]
-    gain = sum(x["net"] for x in wins)
-    loss = -sum(x["net"] for x in t if x["net"] <= 0)
-    curve = [u["start_balance"]] if mode == "paper" else []
-    curve += [x["bal_after"] for x in t if x["bal_after"] is not None]
-    peak, dd = 0, 0
-    for b in curve:
-        peak = max(peak, b)
-        dd = max(dd, (peak - b) / peak if peak else 0)
-    n = len(t)
-    return dict(n=n, wins=len(wins), wr=100 * len(wins) / n if n else 0,
-                pf=gain / loss if loss else None, net=gain - loss, dd=100 * dd, curve=curve,
-                exp=sum(x["pct"] or 0 for x in t) / n if n else 0, trades=t)
 
 
 now_ms = lambda: int(time.time() * 1000)

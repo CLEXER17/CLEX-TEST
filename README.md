@@ -1,82 +1,59 @@
-[README.md](https://github.com/user-attachments/files/36870430/README.md)
-# CLEXER S12 Bot
+# CLEXER Bot
 
-Paper trades the S12 strategy on live BingX prices, from Telegram. Exchange trading is included but off.
+Runs the CLEXER Zone Confirmation Pine rules on about 140 BingX coins, from Telegram.
+It paper trades every signal and can also send the orders to your BingX **demo** or **real** account.
 
-## 1. Create the bot
-1. In Telegram, open **@BotFather**, send `/newbot`, and copy the token.
-2. Open **@userinfobot** and copy your numeric ID.
+## Rules
+Same as the Pine script: zone, sweep, MSS, FVG, then a limit at the sweep point. SL 1.6 ATR. Limits never expire by time.
+At 50% of the way to TP half is closed and the SL moves to entry. At 75% the SL moves to 25% of the way.
+Once half is booked, the trade counts as a win. A coin is traded on one timeframe at a time: only the trade that opened first counts in the balance. Stats shows the result of the second one on its own line.
 
-Use a new bot. Two programs cannot share one token.
-
-## 2. Put the code on GitHub (Termux)
-Create an empty **private** repo named `clexer-s12` on GitHub, then:
-
-```bash
-termux-setup-storage
-pkg install -y git unzip
-cd ~ && unzip ~/storage/downloads/clexer-s12.zip && cd clexer-s12
-git init -b main && git add . && git commit -m "CLEXER S12 bot"
-git remote add origin https://github.com/CLEXER17/clexer-s12.git
-git push -u origin main
-```
-
-If git asks who you are, run `git config --global user.name "CLEXER"` and
-`git config --global user.email "your-email"`, then repeat the commit.
-
-## 3. Deploy on Railway
-1. **New Project > Deploy from GitHub repo** and choose `clexer-s12`.
-2. Add a **Volume** to the service with mount path `/data`. This is what keeps your data on redeploy.
+## Deploy on Railway
+1. **New Project > Deploy from GitHub repo**.
+2. Add a **Volume** with mount path `/data`. This keeps your data on redeploy.
 3. In **Variables**, add:
 
 | Variable | Value |
 |---|---|
-| `BOT_TOKEN` | token from BotFather |
+| `BOT_TOKEN` | token from @BotFather |
 | `OWNER_ID` | your numeric Telegram ID |
 | `DATA_DIR` | `/data` |
 
-4. In **Settings**, choose the EU West region and keep **1 replica**.
-5. Deploy, then send `/start` to your bot. **Admin** must show `Storage ✅ volume`.
+4. Use the EU West region and **1 replica**, then send `/start` to the bot. **Admin** must show `Storage ✅ volume`.
 
-## 4. Connect a channel
-Add the bot as a channel administrator with **Post messages** and **Edit messages**.
-The bot then asks you in private to connect it.
+## Use
+- **Stats / Day by day**: paper balance, growth, wins and losses
+- **Progress**: how close the paper results are to the goals below
+- **Zone settings**: margin and leverage (decimals such as 2.5 work), starting balance, timeframes, coins, alerts
+- **Backtest**: replays the current rules on recent BingX candles
+- **Admin > BingX trading**: OFF, DEMO or REAL. Add the key in **API keys**. Use a futures-only key, never one that can withdraw.
+- **Admin > Channel**: add the bot as administrator with Post and Edit messages. New limits, entries, results and the scoreboard are posted there. A cancelled limit sends no message, the old post is only marked.
+- **Admin > Broadcast**: one message to every user
+- **Settings**: images, animations and keypad on or off
 
-## 5. Exchange trading (later)
-1. Create a BingX API key with futures trading only. **Never enable withdrawals.**
-2. In the bot, open **Admin > Exchange trading > API keys** and add the key, then the secret. The bot deletes both messages, checks the pair, and stores it encrypted. Keys that can withdraw are refused.
-   (Railway Variables `BINGX_API_KEY` and `BINGX_API_SECRET` still work as an alternative.)
-3. **Admin > Exchange trading > DEMO** uses virtual VST money. Check entries, SL, TP and the 4-hour exit there first.
-4. REAL also needs the variable `ALLOW_REAL_TRADING=yes`, then typing `START REAL` in the bot.
+## Real money
+REAL starts OFF and needs your confirmation in the bot. It follows the same rules as paper.
+- The bot sends one limit order for each waiting signal, as far as your free balance allows.
+- BingX accepts whole leverage only. At 2.5x the bot sets 3x there and keeps the trade size at margin x 2.5.
+- There is no daily loss limit. Start small: you can lose real money.
+- Turning it OFF cancels waiting orders. Open trades are managed until they close.
 
-Defaults: 0.5% risk, 2 open positions, 1x isolated, 3% daily loss stop. Only the owner can trade on an exchange.
-
-To check your keys, use **Admin > Exchange trading > Test BingX connection**. It is read-only.
-
-## Zone Confirmation (paper)
-Runs the CLEXER Zone Confirmation Pine rules on about 140 BingX coins, separate from S12. Open **Zone signals** in the bot.
-SL is 1.6 ATR and limits never expire by time.
-At 50% of the way to TP half is closed and the SL moves to entry. At 75% the SL moves to 25% of the way.
-A coin is traded on one timeframe at a time; the other timeframe sends a signal only.
-With Exchange trading on DEMO, limits are also placed on the BingX demo account. This strategy never sends real-money orders. Margin, leverage, timeframes, coins and alerts are in **Zone settings**.
+## Progress goals
+200 closed trades, profit factor 1.3 or more after fees, average trade in profit, drawdown under 20%, and both halves of the trades in profit.
 
 ## Backup
-The bot sends you a database backup every day. To restore, send that `.db` file back to the bot.
+The bot sends a database backup every day. To restore, send that `.db` file back to the bot.
 
 ## Files
 | File | Job |
 |---|---|
-| `main.py` | menus and start-up |
-| `strategy.py` | S12 rules |
-| `engine.py` | scanner and paper trades |
-| `live.py` | BingX demo and real orders |
-| `render.py` | trade images and replay |
-| `notify.py` | alerts, replies, pins, broadcasts |
-| `pads.py` | keypad for each section |
-| `keys.py` | encrypted BingX keys |
-| `zc_engine.py` | Zone Confirmation rules, same as the Pine script |
-| `zc_live.py` | BingX demo orders for the zone strategy |
-| `zc.py`, `zc_ui.py` | zone scanner, paper trades and screens |
-| `db.py`, `bingx.py`, `tg.py` | storage, BingX API, Telegram API |
+| `main.py` | start-up, admin screens |
+| `zc_engine.py` | the trading rules |
+| `zc.py` | scanner and paper trades |
+| `zc_live.py` | BingX orders, demo and real |
+| `zc_ui.py`, `pads.py` | screens and keypads |
+| `bt.py` | backtest |
+| `render.py`, `notify.py` | images, alerts, broadcasts |
+| `keys.py`, `db.py`, `bingx.py`, `tg.py` | encrypted keys, storage, BingX and Telegram |
 
 Fonts in `assets` are Space Grotesk and JetBrains Mono (SIL Open Font License).

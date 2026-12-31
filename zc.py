@@ -1,4 +1,4 @@
-"""Zone Confirmation scanner and its own paper account. Fully separate from S12."""
+"""Zone Confirmation scanner and its paper account."""
 import asyncio
 import json
 import logging
@@ -18,7 +18,7 @@ TF = {"5m": (5 * MIN, "1h", 60 * MIN, 4000), "15m": (15 * MIN, "4h", 240 * MIN, 
       "30m": (30 * MIN, "6h", 360 * MIN, 2000), "1h": (60 * MIN, "1d", 1440 * MIN, 2000)}
 L2 = ("ARB OP STRK ZK IMX MNT POL MANTA TAIKO STX LINEA ALT CELO SKL CTSI MERL B2 SOPH ERA LAYER MOVE AEVO LUMIA CYBER "
       "RON XAI METIS HEMI ZORA MEGA PLUME CARV G ZKP CORE S AZTEC BARD FRAX LSK APEX DUSK ESPORTS SOON NIL BABY RIF").split()
-DEFAULT = {"on": True, "demo": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
+DEFAULT = {"start": 1000, "since": 0, "on": True, "demo": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
 engines = {}
 done = {}
 health = {"scan": 0, "coins": 0, "error": "", "loading": ""}
@@ -123,7 +123,7 @@ async def update(sym, tf):
 
 def alert(kind, tid):
     c = cfg()
-    if c["limits"] if kind in ("limit", "cancel") else c["fills"]:
+    if kind == "cancel" or (c["limits"] if kind == "limit" else c["fills"]):
         db.queue({"k": "zc", "kind": kind, "trade": tid, "to": "dm"}, 1)
     if c["chan"] and db.get("channel"):
         db.queue({"k": "zc", "kind": kind, "trade": tid, "to": "chan"}, 1)
@@ -155,32 +155,51 @@ def apply(sym, tf, ms, ev, x):
     when = x["t"] + ms                                                     # decisions are made when the candle closes
     if ev == Z.LIMIT:
         return add_limit(sym, tf, dict(x, placed=when))
-    state = "limit" if ev in (Z.FILL, Z.FILL_SL, Z.CANCEL) else "open"
-    t = db.one("SELECT * FROM zc_trades WHERE symbol=? AND tf=? AND side=? AND status=? ORDER BY id DESC LIMIT 1",
-               sym, tf, x["side"], state)
+    state = "'limit'" if ev in (Z.FILL, Z.FILL_SL, Z.CANCEL) else "'open','signal'"
+    t = db.one(f"SELECT * FROM zc_trades WHERE symbol=? AND tf=? AND side=? AND status IN ({state}) ORDER BY id DESC LIMIT 1",
+               sym, tf, x["side"])
     if not t:
         return                                                             # signal only, or started before the bot was watching
     if ev == Z.CANCEL:
         save(t["id"], status="cancelled", closed=when, reason=x["why"])
         return alert("cancel", t["id"])
+    second = t["status"] == "signal"                                       # followed silently, never part of the balance
     if ev in (Z.FILL, Z.FILL_SL):
         busy = other_open(sym, tf, x["t"])
         save(t["id"], opened=x["t"], entry=x["entry"], rr=x["rr"], cur_sl=x["sl"], stage=0,
              status="signal" if busy else "open", reason=f"a {busy['tf'].upper()} trade already has this coin" if busy else None)
         alert("signal" if busy else "fill", t["id"])
-        if busy:
-            return
+        second = bool(busy)
     if ev in (Z.PART, Z.LOCK):
         save(t["id"], stage=1 if ev == Z.PART else 2, cur_sl=x["cur"])
-        return alert("part" if ev == Z.PART else "lock", t["id"])
+        return None if second else alert("part" if ev == Z.PART else "lock", t["id"])
     if ev in (Z.TP, Z.SL, Z.FILL_SL):
         value = t["margin"] * t["lev"]
         fees = 2 * Z.FEE / 100 * value
         risk = value * abs(x["entry"] - x["sl"]) / x["entry"]
         net = risk * x["r"] - fees
-        save(t["id"], status="closed", closed=when, exit=x["exit"], fees=fees, net=net, r=net / risk,
+        save(t["id"], status="extra" if second else "closed", closed=when, exit=x["exit"], fees=fees, net=net, r=net / risk,
              reason="TP" if ev == Z.TP else ("SL", "BE", "LOCK")[x["stage"]])
-        alert("exit", t["id"])
+        if not second:
+            alert("exit", t["id"])
+
+
+def split_overlaps():
+    """One time: older versions let 5M and 15M trade the same coin together. Only the trade that opened first stays in the balance."""
+    kept = {}
+    t = db.rows("SELECT * FROM zc_trades WHERE status IN ('open','closed') AND opened IS NOT NULL")
+    for x in sorted(t, key=lambda x: (x["opened"] + TF[x["tf"]][0], TF[x["tf"]][0], x["id"])):
+        mine = kept.setdefault(x["symbol"], [])
+        if any(k["tf"] != x["tf"] and (k["closed"] or 1e18) > x["opened"] for k in mine):
+            save(x["id"], status="signal" if x["status"] == "open" else "extra")
+        else:
+            mine.append(x)
+
+
+def second_result():
+    """Trades of the second timeframe on a coin that was already in a trade: (count, profit). Not in the balance."""
+    t = db.rows("SELECT net FROM zc_trades WHERE status='extra' AND closed>?", cfg()["since"])
+    return len(t), sum(x["net"] for x in t)
 
 
 def drop_limits(where, *a):
@@ -188,20 +207,73 @@ def drop_limits(where, *a):
     db.run(f"UPDATE zc_trades SET status='cancelled', reason='turned off by owner', closed={db.now_ms()} WHERE status='limit' AND {where}", *a)
 
 
+def won(t):
+    """Owner's rule: once half was booked in profit the trade is a win, even when the rest closes at entry."""
+    return t["reason"] in ("TP", "BE", "LOCK")
+
+
 def stats(tf=None):
-    q, a = "SELECT * FROM zc_trades WHERE status='closed'", []
+    c = cfg()
+    q, a = "SELECT * FROM zc_trades WHERE status='closed' AND closed>?", [c["since"]]
     if tf:
-        q, a = q + " AND tf=?", [tf]
+        q, a = q + " AND tf=?", a + [tf]
     t = db.rows(q + " ORDER BY closed,id", *a)
     gain, loss = sum(x["net"] for x in t if x["net"] > 0), -sum(x["net"] for x in t if x["net"] <= 0)
-    total = peak = dd = 0
+    total, peak, dd, curve = c["start"], c["start"], 0, [c["start"]]
     for x in t:
+        total += x["net"]
+        curve.append(total)
+        peak = max(peak, total)
+        dd = max(dd, peak - total)
+    wins, n = sum(map(won, t)), len(t)
+    kinds = {k: sum(x["reason"] == k for x in t) for k in ("TP", "LOCK", "BE", "SL")}
+    return dict(n=n, wins=wins, losses=n - wins, wr=100 * wins / n if n else 0, net=total - c["start"], start=c["start"], trades=t, r=sum(x["r"] for x in t),
+                pf=gain / loss if loss else None, dd=dd, curve=curve, kinds=kinds)
+
+
+GOAL = dict(n=200, pf=1.3, dd=20)
+
+
+def readiness():
+    """How close the paper results are to a strategy worth trusting. Only trades made with the 50% / 75% rules count.
+    The result can never run ahead of the evidence: with 20 of 200 trades it is at most 10%."""
+    c = cfg()
+    t = db.rows("SELECT * FROM zc_trades WHERE status='closed' AND cur_sl IS NOT NULL AND closed>? ORDER BY closed,id", c["since"])
+    n, gain, loss = len(t), sum(x["net"] for x in t if x["net"] > 0), -sum(x["net"] for x in t if x["net"] <= 0)
+    pf = gain / loss if loss else (9.99 if gain else 0)
+    total = peak = dd = 0
+    half = [0, 0]
+    for i, x in enumerate(t):
         total += x["net"]
         peak = max(peak, total)
         dd = max(dd, peak - total)
-    wins = sum(x["net"] > 0 for x in t)
-    return dict(n=len(t), wins=wins, wr=100 * wins / len(t) if t else 0, net=total, r=sum(x["r"] for x in t),
-                pf=gain / loss if loss else None, dd=dd)
+        half[i >= n / 2] += x["net"]
+    dd_pct, avg = 100 * dd / c["start"], total / n if n else 0
+    clip = lambda v: max(0.0, min(1.0, v))
+    some = 1 if n else 0
+    seen = clip(n / GOAL["n"])
+    score = dict(pf=clip(pf / GOAL["pf"]) if n else 0, avg=float(avg > 0), dd=some * (1.0 if dd_pct <= GOAL["dd"] else GOAL["dd"] / dd_pct),
+                 half=some * sum(h > 0 for h in half) / 2)
+    good = sum(score.values()) / 4
+    percent = 100 * seen * (0.4 + 0.6 * good)
+    ready = seen >= 1 and all(v >= 1 for v in score.values())
+    percent = 100.0 if ready else min(percent, 99.0)
+    level = "Ideal" if ready else "Collecting data" if n < 50 else "Early signs" if n < GOAL["n"] else "Not there yet"
+    money = f"{'-' if avg < 0 else '+'}${abs(avg):,.2f}"
+    rows = [("Closed trades", str(n), f"goal {GOAL['n']}", seen), ("Profit factor", f"{pf:.2f}" if n else "-", f"goal {GOAL['pf']}", score["pf"]),
+            ("Average trade", money if n else "-", "goal above $0", score["avg"]), ("Max drawdown", f"{dd_pct:.1f}%" if n else "-", f"goal under {GOAL['dd']}%", score["dd"]),
+            ("Both halves in profit", f"{sum(h > 0 for h in half)} of 2" if n else "-", "goal 2 of 2", score["half"])]
+    return dict(percent=percent, level=level, rows=rows, n=n, ready=ready)
+
+
+def open_pnl(t, price):
+    """(already booked, still running) in dollars. The booked half has its fees taken off, the running part has not."""
+    value, d = t["margin"] * t["lev"], 1 if t["side"] == "LONG" else -1
+    move = lambda px: value * d * (px / t["entry"] - 1)
+    if not t["stage"]:
+        return 0.0, move(price) if price else 0.0
+    half = t["entry"] + Z.PART_AT * (t["tp"] - t["entry"])
+    return move(half) / 2 - 2 * Z.FEE / 100 * value / 2, move(price) / 2 if price else 0.0
 
 
 # ---------------------------------------------------------------- loop
@@ -245,7 +317,7 @@ async def loop():
             now = db.now_ms()
             for tf, (ms, *_) in TF.items():
                 boundary = now // ms * ms
-                if done.get(tf, 0) < boundary and now >= boundary + 8000:  # S12 scans first, at +3 seconds
+                if done.get(tf, 0) < boundary and now >= boundary + 8000:  # BingX needs a moment to finish the candle
                     async with lock:
                         await cycle(tf)
                     done[tf] = boundary
@@ -279,18 +351,18 @@ def text(t, kind, chan=False):
     if kind == "fill":
         return f"{dot} {head}\n<b>ENTRY FILLED</b>\n\n{lv}{size}{note}"
     if kind == "signal":
-        return f"{dot} {head}\n<b>SIGNAL ONLY, NO TRADE</b>\n\n{lv}\n\nNot traded: {t['reason']}."
+        return f"{dot} {head}\n<b>SIGNAL ONLY, NO TRADE</b>\n\n{lv}\n\nNot traded and not added to the balance: {t['reason']}."
     if kind == "part":
         return f"💰 {head}\n<b>50% of the way to TP</b>\n\nHalf of the trade is closed in profit. SL moved to entry <code>{P(t['cur_sl'])}</code>."
     if kind == "lock":
         return f"🔒 {head}\n<b>75% of the way to TP</b>\n\nSL moved to <code>{P(t['cur_sl'])}</code>, 25% of the way in profit."
-    name = {"TP": "TAKE PROFIT HIT", "SL": "STOP LOSS HIT", "BE": "CLOSED AT ENTRY, HALF WAS BOOKED",
-            "LOCK": "CLOSED AT THE 25% PROFIT SL"}.get(t["reason"], "CLOSED")
-    s = f"{'✅' if t['net'] > 0 else '❌'} {head}\n<b>{name}</b>\n\nExit: <code>{P(t['exit'])}</code>\nResult  <b>{t['r']:+.2f}R</b> after fees"
+    name = {"TP": "TAKE PROFIT HIT", "SL": "STOP LOSS HIT", "BE": "WIN: HALF BOOKED, REST CLOSED AT ENTRY",
+            "LOCK": "WIN: HALF BOOKED, REST CLOSED IN PROFIT"}.get(t["reason"], "CLOSED")
+    s = f"{'✅' if won(t) else '❌'} {head}\n<b>{name}</b>\n\nExit: <code>{P(t['exit'])}</code>\nResult  <b>{t['r']:+.2f}R</b> after fees"
     return s if chan else s + f"\nNet  <b>{'-' if t['net'] < 0 else '+'}${abs(t['net']):,.2f}</b>"
 
 
-async def picture(t, kind):
+async def picture(t, kind, anim=False):
     ms = TF[t["tf"]][0]
     try:
         at = t["placed"] if kind == "limit" else t["opened"]
@@ -298,7 +370,7 @@ async def picture(t, kind):
         n = int((until - at) / ms) + 60
         c = [x for x in await bingx.klines(t["symbol"], limit=min(n, 1000), interval=t["tf"], end=until - 1) if x["t"] < until]
         card = dict(t, mode="paper", reason=t["reason"], tf=t["tf"].upper(), head="Limit order" if kind == "limit" else "Entry", opened=at, pct=None)
-        return await asyncio.to_thread(render.exit_card if kind == "exit" else render.entry_card, card, c)
+        return await asyncio.to_thread((render.exit_replay if anim else render.exit_card) if kind == "exit" else render.entry_card, card, c)
     except Exception as e:
         log.warning("image failed: %s", type(e).__name__)
         return None
@@ -312,13 +384,22 @@ async def send_alert(b):
     chat, col = (db.get("channel"), "chan_msg") if chan else (owner["id"], "msg")
     if not chat:
         return
+    if kind == "cancel":                                                   # no new message: only mark the old limit post
+        if t[col]:
+            try:
+                await tg.edit(chat, t[col], text(t, "limit", chan) + f"\n\n⚪ <b>Cancelled</b>: {t['reason']}.")
+            except tg.TgError:
+                pass                                                       # deleted or too old to edit
+        return
     body, m = text(t, kind, chan), None
+    anim = db.get("chan_anim", True) if chan else owner["anim"]
     images = db.get("chan_images", True) if chan else owner["images"]
-    pic = await picture(t, kind) if images and kind in ("fill", "exit") else None
+    pic = await picture(t, kind, anim) if images and kind in ("fill", "exit") else None
     if pic:
         try:
-            m = await tg.media(chat, "photo", pic, f"{t['symbol']}.png", body, None, t[col],
-                               "party" if kind == "exit" and t["net"] > 0 and not chan else None)
+            moving = pic[:3] == b"GIF"
+            m = await tg.media(chat, "animation" if moving else "photo", pic, f"{t['symbol']}.{'gif' if moving else 'png'}", body, None, t[col],
+                               "party" if kind == "exit" and won(t) and not chan else None)
         except tg.TgError as e:
             if e.code != 400:
                 raise

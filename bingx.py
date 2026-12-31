@@ -68,15 +68,6 @@ async def klines(symbol, limit=60, start=None, interval="15m", end=None):
     return [out[k] for k in sorted(out)]
 
 
-async def book(symbol):
-    d = await public("/openApi/swap/v2/quote/bookTicker", symbol=symbol)
-    if isinstance(d, list):
-        d = d[0]
-    d = d.get("book_ticker", d)
-    pick = lambda a, b: float(d.get(a) or d.get(b))
-    return pick("bidPrice", "bid_price"), pick("askPrice", "ask_price")
-
-
 async def last_prices():
     d = await public("/openApi/swap/v1/ticker/price")
     return {x["symbol"]: float(x["price"]) for x in (d if isinstance(d, list) else [d]) if float(x.get("price") or 0) > 0}

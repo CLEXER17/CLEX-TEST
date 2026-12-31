@@ -133,9 +133,10 @@ def place(s, b):
     return False
 
 
-def step(s, b, zone):
+def step(s, b, zone, manage=None):
     """One closed candle for one side. Returns a list of (event, details)."""
     g, n, at = s["g"], b.n, b.value()
+    manage = MANAGE if manage is None else manage
     o, h, l, c = b.O(g, 0), b.H(g, 0), b.L(g, 0), b.C(g, 0)
     if zone and zone["t"] != s["last"]:
         if not any(q["t"] == zone["t"] for q in s["zones"]) and c <= zone["top"]:
@@ -197,10 +198,10 @@ def step(s, b, zone):
         way = lambda f: s["en"] - f * (s["en"] - s["tp"])                  # price at part f of the way to TP
         stop, is_tp = h >= cur, False
         if not stop and n > s["cnt"]:
-            if MANAGE and stage < 1 and l <= way(PART_AT):
+            if manage and stage < 1 and l <= way(PART_AT):
                 stage, cur = 1, s["en"]
                 extra.append((PART, dict(snap(), price=g * way(PART_AT), cur=g * cur)))
-            if MANAGE and stage < 2 and l <= way(LOCK_AT):
+            if manage and stage < 2 and l <= way(LOCK_AT):
                 stage, cur = 2, way(LOCK_SL)
                 extra.append((LOCK, dict(snap(), price=g * way(LOCK_AT), cur=g * cur)))
             is_tp = l <= s["tp"]
@@ -274,9 +275,9 @@ def step(s, b, zone):
 class Engine:
     """One coin on one timeframe. The state survives restarts, so a waiting limit is never forgotten."""
 
-    def __init__(self, ms, hms, d=None):
+    def __init__(self, ms, hms, d=None, manage=None):
         d = d or {}
-        self.ms, self.hms = ms, hms
+        self.ms, self.hms, self.manage = ms, hms, manage
         self.b, self.hb = Series(d.get("b")), Series(d.get("hb"))
         self.sides = d.get("sides") or [new_side(1), new_side(-1)]
         self.htf = d.get("htf") or [new_htf(1), new_htf(-1)]
@@ -303,5 +304,5 @@ class Engine:
                 k += 1
             self.b.push(x)
             for s, h in zip(self.sides, self.htf):
-                out += step(s, self.b, h["z"])
+                out += step(s, self.b, h["z"], self.manage)
         return out

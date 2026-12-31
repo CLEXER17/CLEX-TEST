@@ -1,35 +1,52 @@
-"""Zone Confirmation orders on the BingX DEMO account (virtual VST money). Never sends a real-money order.
+"""Zone Confirmation orders on BingX: the DEMO account (virtual VST money) or the REAL account. Same rules for both.
+Real orders are sent only after the owner turned REAL on inside the bot.
 
 A waiting limit becomes a resting LIMIT order with its stop-loss attached. After the fill the bot adds:
 half at 50% of the way to TP, and the full TP. Then it moves the stop: to entry at 50%, to 25% of the way at 75%."""
 import asyncio
 import json
 import logging
+import math
 import time
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import bingx
 import db
-import live
 import render
 import zc
 import zc_engine as Z
 
 log = logging.getLogger("zc_live")
 lock = asyncio.Lock()
-MODE = "demo"
+ACCTS = ("demo", "real")
+acct = "demo"                                          # the account being handled; only changed while `lock` is held
 ORDER = "/openApi/swap/v2/trade/order"
 health = {"ok": 0, "error": ""}
 gone, partial, placed, told, missed = {}, {}, {}, set(), {}
 MAX_ORDERS = 190                                       # BingX allows 200 open orders
 
 
+def mode():
+    """'off', 'demo' or 'real'. Real needs the owner's confirmation from this version; an older saved mode never counts."""
+    v = db.get("live", {})
+    return "real" if v.get("mode") == "real" and v.get("confirmed") else "demo" if v.get("mode") == "demo" else "off"
+
+
+def unit(a):
+    return "USDT" if a == "real" else "VST"
+
+
+def floor_to(x, places):
+    return Decimal(str(x)).quantize(Decimal(1).scaleb(-int(places)), rounding=ROUND_DOWN)
+
+
 def ready():
-    return live.cfg()["mode"] == "demo" and zc.cfg()["demo"] and bool(bingx.KEY and bingx.SECRET)
+    return mode() != "off" and zc.cfg()["demo"] and bool(bingx.KEY and bingx.SECRET)
 
 
-def active(*status):
-    return db.rows(f"SELECT * FROM zc_demo WHERE status IN ({','.join('?' * len(status))}) ORDER BY id", *status)
+def active(*status, only=None):
+    return [r for r in db.rows(f"SELECT * FROM zc_demo WHERE status IN ({','.join('?' * len(status))}) ORDER BY id", *status)
+            if only in (None, r["acct"])]
 
 
 def save(rid, **kw):
@@ -39,7 +56,7 @@ def save(rid, **kw):
 def tell(r, text):
     t = db.one("SELECT msg FROM zc_trades WHERE id=?", r["trade_id"]) or {}
     db.queue({"k": "text", "chat": db.get("owner"), "reply": t.get("msg"),
-              "text": f"🧪 <b>{r['symbol']} {r['side']}</b>  ·  {r['tf'].upper()}  ·  DEMO\n{text}"}, 1)
+              "text": f"{'💵' if r['acct'] == 'real' else '🧪'} <b>{r['symbol']} {r['side']}</b>  ·  {r['tf'].upper()}  ·  {r['acct'].upper()}\n{text}"}, 1)
 
 
 def missing(e):
@@ -47,7 +64,7 @@ def missing(e):
 
 
 async def call(method, path, **p):
-    r = await bingx.signed(MODE, method, path, **p)
+    r = await bingx.signed(acct, method, path, **p)
     if method != "GET":
         await asyncio.sleep(0.15)                      # stay well below the order rate limit
     return r
@@ -118,8 +135,7 @@ async def close_now(r, why):
 def wanted(orders, positions, price):
     """Waiting limits that may rest on BingX now, nearest to price first."""
     out, seen = [], set()
-    mine, resting = active("open"), active("rest")
-    s12 = {t["symbol"] for t in db.rows("SELECT symbol FROM trades WHERE mode='demo' AND status IN ('open','pending')")}
+    mine, resting = active("open", only=acct), active("rest", only=acct)
     for t in db.rows("SELECT * FROM zc_trades WHERE status='limit'"):
         if t["symbol"] in price:
             t["gap"] = abs(t["entry"] / price[t["symbol"]] - 1)
@@ -131,7 +147,7 @@ def wanted(orders, positions, price):
         if key in seen:
             continue                                   # same coin and side on another timeframe: only the nearer limit rests
         seen.add(key)
-        if t["symbol"] in s12 or any(m["symbol"] == t["symbol"] and (m["tf"] != t["tf"] or m["side"] == t["side"]) for m in mine):
+        if any(m["symbol"] == t["symbol"] and (m["tf"] != t["tf"] or m["side"] == t["side"]) for m in mine):
             continue
         if any(p["symbol"] == t["symbol"] and side_of(p) == t["side"] for p in positions) and not any(
                 r["trade_id"] == t["id"] for r in resting):
@@ -140,21 +156,28 @@ def wanted(orders, positions, price):
     return ok
 
 
+def size_key(t):
+    return f"{t['margin']:g}x{t['lev']:g}"
+
+
 async def place(t, price, hedge):
     info, d = (await bingx.contracts())[t["symbol"]], 1 if t["side"] == "LONG" else -1
     if (price - t["sl"]) * d <= 0:
         return                                         # price is already beyond the SL
     top = int(info.get("maxLongLeverage" if d == 1 else "maxShortLeverage") or t["lev"])
-    lev, places = min(int(t["lev"]), top), int(info["pricePrecision"])
-    qty = live.floor_to(t["margin"] * t["lev"] / t["entry"], info["quantityPrecision"])
+    lev, places = min(math.ceil(t["lev"]), top), int(info["pricePrecision"])   # BingX takes whole leverage only
+    qty = floor_to(t["margin"] * min(t["lev"], top) / t["entry"], info["quantityPrecision"])
     entry, sl = round(t["entry"], places), round(t["sl"], places)
     row = dict(trade_id=t["id"], symbol=t["symbol"], tf=t["tf"], side=t["side"], entry=t["entry"], sl=t["sl"], tp=t["tp"],
-               lev=lev, margin=t["margin"], hedge=int(hedge), sent=db.now_ms())
+               lev=lev, margin=t["margin"], hedge=int(hedge), sent=db.now_ms(), acct=acct)
     small = qty <= 0 or float(qty) < float(info.get("tradeMinQuantity") or 0) or float(qty) * entry < float(info.get("tradeMinUSDT") or 0)
+    if abs(entry - sl) / entry >= 0.8 / lev:
+        rid = db.insert("zc_demo", status="cancelled", final=1, reason=f"SL is beyond liquidation at {lev}x", qty=float(qty), **row)
+        return tell(db.one("SELECT * FROM zc_demo WHERE id=?", rid), f"No order: at {lev}x the SL is beyond the liquidation price.")
     if small or (entry - sl) * d <= 0:
         rid = db.insert("zc_demo", status="cancelled", final=1, reason="below the BingX minimum", qty=float(qty), **row)
-        return tell(db.one("SELECT * FROM zc_demo WHERE id=?", rid), "No demo order: this size is below the BingX minimum.")
-    setup = f"zcset:{t['symbol']}:{t['side'] if hedge else 'BOTH'}"
+        return tell(db.one("SELECT * FROM zc_demo WHERE id=?", rid), "No order: this size is below the BingX minimum.")
+    setup = f"zcset:{'real:' if acct == 'real' else ''}{t['symbol']}:{t['side'] if hedge else 'BOTH'}"
     if db.get(setup) != lev:
         m = await call("GET", "/openApi/swap/v2/trade/marginType", symbol=t["symbol"])
         if m.get("marginType") != "ISOLATED":
@@ -163,7 +186,7 @@ async def place(t, price, hedge):
         db.put(setup, lev)
     coid = f"zc_{t['id']}_{db.now_ms()}"
     # Saved before sending, so a lost answer or a restart can never create a second order.
-    rid = db.insert("zc_demo", status="rest", qty=float(qty), coid=coid, **row)
+    rid = db.insert("zc_demo", status="rest", qty=float(qty), coid=coid, reason=size_key(t), **row)
     try:
         o = await call("POST", ORDER, symbol=t["symbol"], side="BUY" if d == 1 else "SELL", type="LIMIT",
                        positionSide=t["side"] if hedge else "BOTH", price=entry, quantity=format(qty, "f"), clientOrderId=coid,
@@ -197,9 +220,9 @@ async def check_rest(r, orders, pos, keep):
             await cancel(r, r["order_id"])
         partial.pop(r["id"], None)
         entry, qty = float(pos["avgPrice"]), abs(float(pos["positionAmt"]))
-        save(r["id"], status="open", entry=entry, qty=qty, position_id=str(pos["positionId"]), opened=db.now_ms())
+        save(r["id"], status="open", reason=None, entry=entry, qty=qty, position_id=str(pos["positionId"]), opened=db.now_ms())
         P = render.price
-        tell(r, f"<b>Limit filled</b> at <code>{P(entry)}</code>\nPosition ${entry * qty:,.2f} VST at {r['lev']:g}x\n"
+        tell(r, f"<b>Limit filled</b> at <code>{P(entry)}</code>\nPosition ${entry * qty:,.2f} {unit(r['acct'])} at {r['lev']:g}x\n"
                 f"TP <code>{P(r['tp'])}</code>  SL <code>{P(r['sl'])}</code>")
         return
     if o:
@@ -238,7 +261,7 @@ async def result(r):
     items = (d.get("positionHistory") or []) if isinstance(d, dict) else d or []
     p = next((x for x in items if r["position_id"] and str(x.get("positionId")) == r["position_id"]), None)
     if not p and not r["position_id"]:                 # filled and closed between two checks: find it by side and time
-        used = {x["position_id"] for x in db.rows("SELECT position_id FROM zc_demo WHERE symbol=? AND id<>?", r["symbol"], r["id"])}
+        used = {x["position_id"] for x in db.rows("SELECT position_id FROM zc_demo WHERE symbol=? AND id<>? AND acct=?", r["symbol"], r["id"], r["acct"])}
         p = next((x for x in items if x.get("positionSide") in (r["side"], "BOTH") and int(x.get("openTime") or 0) >= r["sent"] - 5000
                   and str(x.get("positionId")) not in used), None)
     if not p:
@@ -247,11 +270,12 @@ async def result(r):
             tell(r, "The position is closed, but BingX gave no result for it.")
         return
     px, net = float(p.get("avgClosePrice") or r["entry"]), float(p.get("netProfit") or 0)
-    why = db.get(f"zcexit:{r['id']}") or ("Closed" if net <= 0 and r["stage"] == 0 else "Closed after half was booked" if r["stage"] else "Closed in profit")
+    half = r["stage"] and r["final"] != 2
+    why = db.get(f"zcexit:{r['id']}") or ("Win: half was booked, rest closed" if half else "Closed in profit" if net > 0 else "Closed")
     with db.tx():
         save(r["id"], status="closed", closed=int(p.get("updateTime") or now), exit=px, net=net, reason=why)
-        tell(r, f"{'✅' if net > 0 else '❌'} <b>{why}</b>\nAverage exit <code>{render.price(px)}</code>\n"
-                f"Net  <b>{'-' if net < 0 else '+'}{abs(net):,.2f} VST</b> after fees")
+        tell(r, f"{'✅' if net > 0 or half else '❌'} <b>{why}</b>\nAverage exit <code>{render.price(px)}</code>\n"
+                f"Net  <b>{'-' if net < 0 else '+'}{abs(net):,.2f} {unit(r['acct'])}</b> after fees")
     gone.pop(r["id"], None)
 
 
@@ -260,7 +284,7 @@ async def protect(r, orders, amt, price):
     info, d = (await bingx.contracts())[r["symbol"]], 1 if r["side"] == "LONG" else -1
     tick = 10 ** -int(info["pricePrecision"])
     near = lambda o, px: abs(float(o.get("stopPrice") or 0) - px) <= max(tick, px * 1e-6) * 1.01
-    qty, level = live.floor_to(amt, info["quantityPrecision"]), stop_level(r)
+    qty, level = floor_to(amt, info["quantityPrecision"]), stop_level(r)
     stops = orders_of(r, orders, "STOP")
     if not any(near(o, level) for o in stops) and time.time() - placed.get((r["id"], level), 0) > 30:
         if (price - level) * d <= 0:                   # price is already back at the new stop
@@ -281,7 +305,7 @@ async def protect(r, orders, amt, price):
             except bingx.BxError as e2:
                 if e2.code == 0:
                     return
-                tell(r, f"🚨 The SL could not be placed ({render_safe(e2)}). Closing this demo position.")
+                tell(r, f"🚨 The SL could not be placed ({render_safe(e2)}). Closing this position.")
                 await close_now(r, "Closed, SL not possible")
                 return
         placed[r["id"], level] = time.time()
@@ -294,7 +318,7 @@ async def protect(r, orders, amt, price):
     takes = orders_of(r, orders, "TAKE_PROFIT")
     if not any(near(o, r["tp"]) for o in takes):
         await add_exit(r, "TAKE_PROFIT", r["tp"], qty, True, "take-profit")
-    half = live.floor_to(r["qty"] / 2, info["quantityPrecision"])
+    half = floor_to(r["qty"] / 2, info["quantityPrecision"])
     if r["stage"] == 0 and half >= Decimal(str(info.get("tradeMinQuantity") or 0)) and half > 0 and not any(
             near(o, way(r, Z.PART_AT)) for o in takes):
         if (way(r, Z.PART_AT) - price) * d > 0:
@@ -325,17 +349,19 @@ async def check_open(r, orders, pos):
         if not half_done and best >= Z.PART_AT and (price - way(r, Z.PART_AT)) * d >= 0 and not any(
                 abs(float(o.get("stopPrice") or 0) / way(r, Z.PART_AT) - 1) < 1e-4 for o in orders_of(r, orders, "TAKE_PROFIT")):
             missed[r["id"]] = missed.get(r["id"], 0) + 1
-            if missed[r["id"]] != 2:                   # seen twice in a row, and never sent more than once
+            if missed[r["id"]] in (1, 3):              # seen twice in a row, and never sent more than once
                 return
             info = (await bingx.contracts())[r["symbol"]]          # the half order is not resting: close half at market
-            half = live.floor_to(r["qty"] / 2, info["quantityPrecision"])
-            if half > 0:
+            half = floor_to(r["qty"] / 2, info["quantityPrecision"])
+            if half > 0 and half >= Decimal(str(info.get("tradeMinQuantity") or 0)) and missed[r["id"]] == 2:
                 p = {} if r["hedge"] else {"reduceOnly": True}
                 await call("POST", ORDER, symbol=r["symbol"], side="SELL" if d == 1 else "BUY", type="MARKET",
                            positionSide=r["side"] if r["hedge"] else "BOTH", quantity=format(half, "f"), **p)
                 return
-            half_done = True
-        if half_done:
+            save(r["id"], stage=1, final=2)            # too small to split, or BingX refused the half
+            r["stage"] = 1
+            tell(r, f"⚠️ <b>50% of the way</b>\nHalf could not be closed, the trade is too small to split. SL moves to entry <code>{P(r['entry'])}</code>")
+        elif half_done:
             save(r["id"], stage=1)
             r["stage"] = 1
             tell(r, f"💰 <b>Half closed in profit</b> at 50% of the way\nSL moves to entry <code>{P(r['entry'])}</code>")
@@ -349,12 +375,25 @@ async def check_open(r, orders, pos):
 # ---------------------------------------------------------------- loop
 
 async def step():
-    rows, on = active("rest", "open"), ready()
+    """One round for each account. The account that is not selected only finishes what is already there."""
+    global acct
+    first = None
+    for acct in ACCTS:
+        try:
+            await round_()
+        except Exception as e:                         # trouble on one account must not stop the other
+            first = first or e
+    if first:
+        raise first
+
+
+async def round_():
+    rows, on = active("rest", "open", only=acct), ready() and mode() == acct
     if not rows and not on:
         return
     d = await call("GET", "/openApi/swap/v2/trade/openOrders")   # orders first: a fill in between then looks unfinished, not lost
     orders = (d.get("orders") or []) if isinstance(d, dict) else d or []
-    positions = await bingx.positions(MODE)
+    positions = await bingx.positions(acct)
     price = await bingx.last_prices()
     todo = wanted(orders, positions, price) if on else []
     keep = {t["id"] for t in todo}
@@ -363,6 +402,9 @@ async def step():
     busy = {(r["symbol"], r["tf"]) for r in rows if r["status"] == "open"}
     blocked = {r["trade_id"] for r in rows if r["status"] == "rest" and any(s == r["symbol"] and tf != r["tf"] for s, tf in busy)}
     keep -= blocked
+    size = {t["id"]: t for t in todo}                  # margin or leverage was changed: replace the resting order
+    keep -= {r["trade_id"] for r in rows if r["status"] == "rest" and r["trade_id"] in size
+             and (r["reason"] or f"{r['margin']:g}x{r['lev']:g}") != size_key(size[r["trade_id"]])}
     for r in rows:
         pos = next((p for p in positions if p["symbol"] == r["symbol"] and side_of(p) == r["side"]), None)
         try:
@@ -372,19 +414,19 @@ async def step():
             log.warning("%s: %s", r["symbol"], e)
     if not on:
         return
-    have = {r["trade_id"] for r in active("rest", "open")} | {
-        r["trade_id"] for r in db.rows("SELECT trade_id FROM zc_demo WHERE status='closed' OR final=1")}
+    have = {r["trade_id"] for r in active("rest", "open", only=acct)} | {
+        r["trade_id"] for r in db.rows("SELECT trade_id FROM zc_demo WHERE (status='closed' OR final=1) AND acct=?", acct)}
     room = MAX_ORDERS - len(orders)
     new = [t for t in todo if t["id"] not in have][:min(10, max(room, 0))]
     if new:
-        free = (await bingx.account(MODE))["free"]
+        free = (await bingx.account(acct))["free"]
         hedge = str((await call("GET", "/openApi/swap/v1/positionSide/dual")).get("dualSidePosition")).lower() == "true"
-        taken = {(p["symbol"]) for p in positions} | {r["symbol"] for r in active("rest", "open")}
+        taken = {(p["symbol"]) for p in positions} | {r["symbol"] for r in active("rest", "open", only=acct)}
         for t in new:
             if not hedge and t["symbol"] in taken:
                 continue                               # one-way mode cannot hold both sides of a coin
             if free < t["margin"] * 1.05:
-                health["error"] = "Not enough free VST for more limit orders"
+                health["error"] = f"Not enough free {unit(acct)} for more limit orders"
                 break
             try:
                 await place(t, price[t["symbol"]], hedge)
@@ -392,8 +434,8 @@ async def step():
                 health["error"] = f"{t['symbol']}: {e}"
                 if e.code != 0:
                     rid = db.insert("zc_demo", trade_id=t["id"], symbol=t["symbol"], tf=t["tf"], side=t["side"], status="cancelled",
-                                    final=1, reason=str(e)[:200], entry=t["entry"], sl=t["sl"], tp=t["tp"], sent=db.now_ms())
-                    tell(db.one("SELECT * FROM zc_demo WHERE id=?", rid), f"No demo order: {render_safe(e)}")
+                                    final=1, reason=str(e)[:200], entry=t["entry"], sl=t["sl"], tp=t["tp"], sent=db.now_ms(), acct=acct)
+                    tell(db.one("SELECT * FROM zc_demo WHERE id=?", rid), f"No order: {render_safe(e)}")
                 continue
             free -= t["margin"]
             taken.add(t["symbol"])
@@ -410,18 +452,20 @@ async def loop():
         except Exception as e:
             fails += 1
             health["error"] = str(e) if isinstance(e, bingx.BxError) else type(e).__name__
-            log.warning("demo check failed: %s", health["error"], exc_info=not isinstance(e, bingx.BxError))
+            log.warning("BingX check failed: %s", health["error"], exc_info=not isinstance(e, bingx.BxError))
             if fails == 12 and active("open"):
-                db.queue({"k": "text", "chat": db.get("owner"), "text": "🚨 I cannot read your BingX demo account. SL and TP orders already on BingX stay "
+                db.queue({"k": "text", "chat": db.get("owner"), "text": "🚨 I cannot read your BingX account. SL and TP orders already on BingX stay "
                           "active, but the SL is not being moved right now."})
         await asyncio.sleep(5)
 
 
 async def close_all():
-    """Cancel every resting zone order and close every zone demo position."""
+    """Cancel every resting zone order and close every zone position, on both accounts."""
+    global acct
     async with lock:
         n = 0
         for r in active("rest"):
+            acct = r["acct"]
             if r["order_id"]:
                 try:
                     await cancel(r, r["order_id"])
@@ -430,6 +474,7 @@ async def close_all():
                         raise
             save(r["id"], status="cancelled", final=1, reason="closed by owner")
         for r in active("open"):
+            acct = r["acct"]
             await close_now(r, "Closed by you")
             n += 1
         return n
