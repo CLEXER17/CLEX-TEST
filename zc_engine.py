@@ -59,16 +59,30 @@ class Series:
     def O(self, g, i): return g * self.b[-1 - i]["o"]
     def C(self, g, i): return g * self.b[-1 - i]["c"]
 
-    def pivot(self, f, g, left, right, k):
-        """ta.pivothigh (k=1) / ta.pivotlow (k=-1), confirmed on the current candle."""
-        if len(self.b) < left + right + 1:
+    def pivot(self, high, g, left, right, k):
+        """ta.pivothigh (k=1) / ta.pivotlow (k=-1) of H (high=True) or L, confirmed on the current candle.
+        Runs for every candle of every coin, so it reads the list directly and stops at the first candle that rules it out."""
+        b = self.b
+        mid = len(b) - 1 - right
+        if mid < left:
             return None
-        p = f(g, right) * k
-        if any(f(g, right + j) * k > p for j in range(1, left + 1)):
-            return None
-        if any(f(g, j) * k >= p for j in range(right)):
-            return None
-        return p * k
+        key = "h" if high == (g == 1) else "l"
+        p = b[mid][key]
+        if g == k:                                                         # a top in real prices
+            for i in range(mid + 1, mid + right + 1):
+                if b[i][key] >= p:
+                    return None
+            for i in range(mid - 1, mid - left - 1, -1):
+                if b[i][key] > p:
+                    return None
+        else:                                                              # a bottom
+            for i in range(mid + 1, mid + right + 1):
+                if b[i][key] <= p:
+                    return None
+            for i in range(mid - 1, mid - left - 1, -1):
+                if b[i][key] < p:
+                    return None
+        return p if g == 1 else -p
 
 
 def score(z):
@@ -88,7 +102,7 @@ def new_htf(g):
 def htf_step(s, h):
     """Last opposite candle at the origin of the move that breaks HTF structure."""
     g, n = h["g"], s.n
-    ph, pl = s.pivot(s.H, g, HL, HR, 1), s.pivot(s.L, g, HL, HR, -1)
+    ph, pl = s.pivot(True, g, HL, HR, 1), s.pivot(False, g, HL, HR, -1)
     if ph is not None:
         h["phB"] = n - HR
     if pl is not None:
@@ -157,7 +171,7 @@ def step(s, b, zone, manage=None):
             q["live"] = False
             s["zones"].pop(i)
 
-    pv = b.pivot(b.H, g, LL, LR, 1)
+    pv = b.pivot(True, g, LL, LR, 1)
     if pv is not None:
         s["lv"].append([pv, n - LR])
     hit = hz = None

@@ -203,11 +203,14 @@ def zone_card(s):
     return png(zone_image(s))
 
 
-def gif(frames, step=70, hold=6000):
-    """Frames to a GIF that plays once per loop and rests on the last picture."""
-    frames = [f.resize((720, 720), Image.LANCZOS) for f in frames]
-    pal = frames[-1].quantize(128, method=Image.Quantize.MEDIANCUT)
-    frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+def gif(draw, parts, step=70, hold=6000):
+    """draw(part) for every part, as a GIF that plays once per loop and rests on the last picture.
+    Frames are drawn one at a time: a full-size frame needs 3.5 MB, and only one of them is in memory."""
+    small = lambda p: draw(p).resize((720, 720), Image.LANCZOS)
+    last = small(parts[-1])
+    pal = last.quantize(128, method=Image.Quantize.MEDIANCUT)
+    frames = [small(p).quantize(palette=pal, dither=Image.Dither.NONE) for p in parts[:-1]]
+    frames.append(last.quantize(palette=pal, dither=Image.Dither.NONE))
     b = io.BytesIO()
     frames[0].save(b, "GIF", save_all=True, append_images=frames[1:], duration=[step] * (len(frames) - 1) + [hold], loop=0)
     return b.getvalue()
@@ -218,7 +221,7 @@ def ease(n):
 
 
 def zone_anim(s):
-    return gif([zone_image(s, p) for p in ease(18)])
+    return gif(lambda p: zone_image(s, p), ease(18))
 
 
 def exit_replay(t, candles):
@@ -226,7 +229,7 @@ def exit_replay(t, candles):
     at = next((i for i, c in enumerate(candles) if c["t"] >= t["opened"]), len(candles) - 1)
     a, b = max(1, at - 3), len(candles)
     every = max(1, -(-(b - a) // 36))
-    return gif([card(t, candles, True, i) for i in range(a, b, every)] + [card(t, candles, True)], 130, 5000)
+    return gif(lambda i: card(t, candles, True, *i), [(i,) for i in range(a, b, every)] + [()], 130, 5000)
 
 
 def ready_image(r, part=1.0):
@@ -261,4 +264,4 @@ def ready_card(r):
 
 
 def ready_anim(r):
-    return gif([ready_image(r, p) for p in ease(20)])
+    return gif(lambda p: ready_image(r, p), ease(20))
