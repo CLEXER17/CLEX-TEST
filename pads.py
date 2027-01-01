@@ -14,7 +14,7 @@ def layout(sec, u, owner):
         return [[p("⏳ Limit orders", "zcl:0"), p("📂 Open trades", "zct:0")],
                 [p("📜 History", "zch:0")] + ([p("🏦 BingX orders", "zcd")] if owner else []), [HOME]]
     if sec == "res":
-        return [[p("🧮 Stats", "zcr"), p("📅 Day by day", "zcy")], [p("🏁 Progress", "zcp")] + ([p("🔬 Backtest", "zck")] if owner else []), [HOME]]
+        return [[p("🧮 Stats", "zcr"), p("📅 Day by day", "zcy")], [p("🏁 Progress", "zcp")] + ([p("🔬 Backtest", "zck"), p("🪙 Coin test", "zcx")] if owner else []), [HOME]]
     if sec == "set":
         return [[("🙈 Hide keypad", "keypad", None)], [HOME]]
     if owner and sec == "adm":

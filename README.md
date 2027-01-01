@@ -25,7 +25,7 @@ Once half is booked, the trade counts as a win. A coin is traded on one timefram
 The bot is a house with four rooms:
 
 - 📈 **Trades**: limit orders, open trades, history, BingX orders, trade rules
-- 📊 **Results**: stats, day by day, progress, backtest
+- 📊 **Results**: stats, day by day, progress, backtest, coin test (15M result of every BingX coin on its own, $100 margin each)
 - 👑 **Admin**: a dashboard of what is ON and OFF, then
   - 💹 **Trading**: BingX (OFF, DEMO, REAL, API key), trade size (margin, leverage, paper balance), coins (scanner, timeframes, coin list)
   - 💬 **Messages**: my alerts, channel, broadcast

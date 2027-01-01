@@ -1,11 +1,14 @@
 """Backtest: replays the live rules on recent BingX candles, with and without the 50% / 75% trade management.
 Uses its own engines, so running it never touches the live scanner or the paper account."""
 import asyncio
+import csv
+import io
 import logging
 
 import bingx
 import db
 import render
+import tg
 import zc
 import zc_engine as Z
 
@@ -149,6 +152,100 @@ async def run_and_report():
         state["busy"] = False
 
 
+# ---------------------------------------------------------------- every coin on its own
+
+COIN_MONEY = 100                                                           # margin of every trade in the coin test, in $
+
+
+async def coins_run():
+    """15M, every crypto perpetual on BingX. Each coin has its own $100: that is the margin of each of its trades."""
+    tf, lev = "15m", zc.cfg()["lev"]
+    ms, hi, hms, count = zc.TF[tf]
+    syms = zc.top_symbols(await bingx.contracts(), await bingx.volumes(), 10 ** 6)
+    rows, short, failed, gate = [], 0, list(syms), asyncio.Semaphore(3)
+    first, done = None, 0
+
+    async def one(sym):
+        nonlocal first, short, done
+        async with gate:
+            try:
+                now = db.now_ms()
+                bars = [x for x in await zc.history(sym, tf, ms, 0, count) if x["t"] + ms <= now]
+                hbars = [x for x in await zc.history(sym, hi, hms, 0, 1000) if x["t"] + hms <= now]
+            except bingx.BxError as e:
+                log.warning("coin test %s: %s", sym, e)
+                return
+            failed.remove(sym)
+            done += 1
+            state.update(step=f"{done} of {len(syms)} coins checked", part=done / len(syms))
+            if len(bars) < 100:
+                short += 1
+                return
+            first = min(first or bars[0]["t"], bars[0]["t"])
+            ev = await asyncio.to_thread(Z.Engine(ms, hms, manage=True).feed, bars, hbars)
+            m = measure(trades_of(sym, tf, ev, bars[-1]["c"]), COIN_MONEY, lev, COIN_MONEY)
+            days = (bars[-1]["t"] + ms - bars[0]["t"]) / 86_400_000
+            rows.append(dict(s=sym.replace("-USDT", ""), n=m["n"], w=m["wins"], l=m["n"] - m["wins"], wr=m["wr"], net=m["net"],
+                             open=m["open"], run=m["running"], dd=m["dd"], days=days))
+    for _ in range(2):                                                     # a second try for coins BingX did not answer
+        await asyncio.gather(*(one(s) for s in list(failed)))
+        if not failed:
+            break
+        await asyncio.sleep(5)
+    if not rows:
+        raise RuntimeError("no candles")
+    return dict(t=db.now_ms(), first=first, lev=lev, rows=rows, short=short, bad=len(failed))
+
+
+def coin_line(r):
+    cash = f"{'-' if r['net'] < 0 else '+'}${abs(r['net']):,.2f}"
+    return f"{'🟢' if r['net'] > 0 else '🔴' if r['n'] else '⚪'} <b>{r['s']}</b>  <b>{cash}</b>  ·  {r['w']}W {r['l']}L  ·  {r['wr']:.0f}%"
+
+
+def coin_summary(x):
+    rows = x["rows"]
+    traded = [r for r in rows if r["n"]]
+    n, w, net = sum(r["n"] for r in rows), sum(r["w"] for r in rows), sum(r["net"] for r in rows)
+    run = sum(r["run"] for r in rows)
+    cash = lambda v: f"{'-' if v < 0 else '+'}${abs(v):,.2f}"
+    best = sorted(traded, key=lambda r: -r["net"])
+    return (f"🪙 <b>Coin test</b>  ·  15M\n{render.when(x['first'])} to {render.when(x['t'])} ({(x['t'] - x['first']) / 86_400_000:.0f} days)\n"
+            f"${COIN_MONEY} margin per trade at {x['lev']:g}x, after fees\n\n"
+            f"Coins tested  <b>{len(rows)}</b>\nIn profit  <b>{sum(r['net'] > 0 for r in traded)}</b>  ·  in loss  <b>{sum(r['net'] <= 0 for r in traded)}</b>"
+            f"  ·  no trade  <b>{len(rows) - len(traded)}</b>\n"
+            f"Trades  <b>{n}</b>  ·  {w} wins, {n - w} losses  ·  win rate <b>{100 * w / n if n else 0:.0f}%</b>\n"
+            f"Total PnL  <b>{cash(net)}</b>  ·  still open {cash(run)}\n\n"
+            "<b>Best 10</b>\n" + ("\n".join(map(coin_line, best[:10])) or "No trades.")
+            + "\n\n<b>Worst 10</b>\n" + ("\n".join(map(coin_line, best[::-1][:10])) or "No trades.")
+            + "\n\n<i>A coin has only a few trades here, so a good result can be luck. It does not mean the coin will keep winning.</i>"
+            + (f"\n<i>{x['short']} coins are too new, {x['bad']} could not be loaded.</i>" if x["short"] or x["bad"] else ""))
+
+
+def coin_csv(x):
+    f = io.StringIO()
+    w = csv.writer(f)
+    w.writerow(["coin", "trades", "wins", "losses", "win_rate_%", "pnl_$", "open_trades", "open_pnl_$", "max_drawdown_$", "days"])
+    for r in sorted(x["rows"], key=lambda r: -r["net"]):
+        w.writerow([r["s"], r["n"], r["w"], r["l"], round(r["wr"], 1), round(r["net"], 2), r["open"], round(r["run"], 2), round(r["dd"], 2), round(r["days"], 1)])
+    return f.getvalue().encode()
+
+
+async def coins_and_report():
+    if state["busy"]:
+        return
+    state.update(busy=True, step="Reading the coin list", error="", part=0)
+    try:
+        x = await coins_run()
+        db.put("bt_coins", x)
+        await tg.media(db.get("owner"), "document", coin_csv(x), "coin_test_15m.csv", "All coins, best first")
+        db.queue({"k": "text", "chat": db.get("owner"), "text": coin_summary(x)}, 1)
+    except Exception as e:
+        log.exception("coin test failed")
+        state["error"] = str(e)[:100] or type(e).__name__
+    finally:
+        state["busy"] = False
+
+
 async def first_run():
     """Runs once by itself after this update, when the scanner has finished loading."""
     while not db.get("bt_first") and not (db.get("zc_ready") and zc.health["scan"] and not zc.health["loading"]):
@@ -157,4 +254,10 @@ async def first_run():
         await asyncio.sleep(20)
         await run_and_report()
         db.put("bt_first", True)
+    if not db.get("coins_first"):                                          # the owner asked for this list: run it once by itself
+        while not (zc.health["scan"] and not zc.health["loading"]):
+            await asyncio.sleep(5)
+        await coins_and_report()
+        if db.get("bt_coins"):
+            db.put("coins_first", True)
     await asyncio.Event().wait()                                           # stay alive: main stops when any job ends

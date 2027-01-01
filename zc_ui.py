@@ -55,7 +55,8 @@ async def results_room(ctx, u, *_):
     await show(ctx, f"🏠 › 📊 <b>Results</b>\n\n💼 Balance  <b>${s['balance']:,.2f}</b>  ({s['grow']:+.2f}%)\n📅 Today  <b>{cash(s['today'])}</b>\n"
                f"🏁 Progress  <b>{zc.readiness()['percent']:.0f}%</b>",
                kb([btn("🧮 Stats", "zcr", "primary"), btn("📅 Day by day", "zcy", "primary")],
-                  [btn("🏁 Progress", "zcp", "primary")] + ([btn("🔬 Backtest", "zck", "primary")] if is_owner(u["id"]) else []), [btn("⬅️ Home", "home")]))
+                  [btn("🏁 Progress", "zcp", "primary")] + ([btn("🔬 Backtest", "zck", "primary")] if is_owner(u["id"]) else []),
+                  [btn("🪙 Coin test", "zcx", "primary")] if is_owner(u["id"]) else [], [btn("⬅️ Home", "home")]))
 
 
 async def trading_room(ctx, u, *_):
@@ -74,7 +75,7 @@ async def follow(ctx):
     while bt.state["busy"]:
         await asyncio.sleep(3)
         if bt.state["busy"]:
-            await show(ctx, f"🏠 › 📊 Results › 🔬 <b>Backtest is running</b>\n\n<code>{bar(bt.state['part'], 14)}</code>  {100 * bt.state['part']:.0f}%\n{bt.state['step']}",
+            await show(ctx, f"🏠 › 📊 Results › 🔬 <b>Test is running</b>\n\n<code>{bar(bt.state['part'], 14)}</code>  {100 * bt.state['part']:.0f}%\n{bt.state['step']}",
                        kb([RES]))
 
 
@@ -314,6 +315,35 @@ async def backtest(ctx, u, act=None):
     await show(ctx, text, kb([btn("🔄 Refresh", "zck", "primary")] if bt.state["busy"] else [btn("▶️ Run a new test", "zck:go", "success")], [RES]))
 
 
+async def coin_test(ctx, u, act=None, page="0"):
+    """15M result of every BingX coin on its own."""
+    await pad(ctx, u, "res")
+    x = db.get("bt_coins")
+    if act == "go" and not bt.state["busy"]:
+        asyncio.create_task(bt.coins_and_report())
+        asyncio.create_task(follow(dict(ctx)))
+        await animate(ctx, "🪙 <b>Starting the coin test</b>")
+    if act == "csv" and x:
+        return await tg.media(ctx["chat"], "document", bt.coin_csv(x), "coin_test_15m.csv", "All coins, best first")
+    head = "🏠 › 📊 Results › "
+    if bt.state["busy"]:
+        return await show(ctx, f"{head}🪙 <b>Coin test</b>\n\nA test is running\n<code>{bar(bt.state['part'], 14)}</code>  {100 * bt.state['part']:.0f}%\n{bt.state['step']}\n\n"
+                          "The list is sent here when it is ready.", kb([btn("🔄 Refresh", "zcx", "primary")], [RES]))
+    err = f"\n\n⚠️ Last try failed: {tg_safe(bt.state['error'])}" if bt.state["error"] else ""
+    if not x:
+        return await show(ctx, f"{head}🪙 <b>Coin test</b>\n\nRuns your rules on 15M for every BingX coin, with ${bt.COIN_MONEY} margin each, and lists PnL, wins, losses and win rate.{err}",
+                          kb([btn("▶️ Run the test", "zcx:go", "success")], [RES]))
+    if act in ("best", "worst", "name"):
+        page, size = int(page), 25
+        rows = sorted(x["rows"], key=(lambda r: r["s"]) if act == "name" else (lambda r: (not r["n"], -r["net"] if act == "best" else r["net"])))
+        text = f"{head}🪙 <b>All coins</b>  ·  {len(rows)}  ·  page {page + 1} of {-(-len(rows) // size)}\n\n" + "\n".join(map(bt.coin_line, rows[page * size:(page + 1) * size]))
+        return await show(ctx, text, kb(pages(f"zcx:{act}", page, len(rows) > (page + 1) * size),
+                                        [btn(f"{'✅ ' if act == k else ''}{n}", f"zcx:{k}:0", "primary") for k, n in (("best", "Best"), ("worst", "Worst"), ("name", "A to Z"))],
+                                        [btn("⬇️ Download CSV", "zcx:csv", "success"), btn("⬅️ Coin test", "zcx")]))
+    await show(ctx, bt.coin_summary(x) + err, kb([btn("📋 All coins", "zcx:best:0", "primary"), btn("⬇️ Download CSV", "zcx:csv", "success")],
+                                                 [btn("▶️ Run again", "zcx:go")], [RES]))
+
+
 async def wallet(ctx, u, x=None):
     """Starting balance of the paper account, and a fresh start."""
     c, note = zc.cfg(), ""
@@ -526,4 +556,4 @@ async def add(ctx, u, text):
 
 
 USER = {"res": results_room, "zc": menu, "zcl": limits, "zct": trades, "zcr": results, "zch": history, "zcy": daily, "zcp": ready, "zce": export, "zci": rules}
-OWNER_ONLY = {"tr": trading_room, "zck": backtest, "zcw": wallet, "zcm": margin, "zcv": leverage, "zcd": demo, "zcs": settings, "size": size, "scan": scan, "alerts": alerts, "zcc": coins, "zcb": ban}
+OWNER_ONLY = {"tr": trading_room, "zck": backtest, "zcx": coin_test, "zcw": wallet, "zcm": margin, "zcv": leverage, "zcd": demo, "zcs": settings, "size": size, "scan": scan, "alerts": alerts, "zcc": coins, "zcb": ban}
