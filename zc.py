@@ -151,11 +151,14 @@ async def update(sym, tf):
 
 # ---------------------------------------------------------------- paper trades
 
+CHANNEL = ("fill", "part", "lock", "exit")                                # the channel gets real trades only: no limits, no untraded signals
+
+
 def alert(kind, tid):
     c = cfg()
     if kind == "cancel" or (c["limits"] if kind == "limit" else c["fills"]):
         db.queue({"k": "zc", "kind": kind, "trade": tid, "to": "dm"}, 1)
-    if c["chan"] and db.get("channel"):
+    if c["chan"] and db.get("channel") and kind in CHANNEL + ("cancel",):  # cancel only marks a limit post from older versions
         db.queue({"k": "zc", "kind": kind, "trade": tid, "to": "chan"}, 1)
 
 
@@ -368,7 +371,26 @@ async def loop():
 
 # ---------------------------------------------------------------- alerts
 
+def chan_text(t, kind):
+    """Channel posts: the entry starts a thread, everything after it is a reply."""
+    P = render.price
+    dot, head = "🟢" if t["side"] == "LONG" else "🔴", f"<b>{t['symbol']} {t['side']}</b>  ·  {t['tf'].upper()}"
+    if kind == "fill":
+        return (f"{dot} {head}\n<b>ENTRY TRIGGERED</b>\n\nEntry: <code>{P(t['entry'])}</code>\nTP: <code>{P(t['tp'])}</code>\nSL: <code>{P(t['sl'])}</code>\n"
+                f"R:R  <b>1:{t['rr']:.1f}</b>\n\n<i>Paper trade. Not financial advice.</i>")
+    at = f"<i>At {t['lev']:g}x, after fees</i>"
+    if kind == "part":                                                     # half of the size at half of the way
+        got = 100 * t["lev"] * (abs(t["tp"] - t["entry"]) / t["entry"] * 0.25 - Z.FEE / 100)
+        return f"💰 {head}\n<b>PROFIT BOOKED: 50% CLOSED</b>\n\nBooked  <b>{got:+.2f}%</b>\nSL moved to entry <code>{P(t['cur_sl'])}</code>\n{at}"
+    if kind == "lock":
+        return f"🔒 {head}\n<b>PROFIT LOCKED</b>\n\nSL moved to <code>{P(t['cur_sl'])}</code>"
+    name = {"TP": "TAKE PROFIT HIT", "SL": "SL HIT", "BE": "PROFIT BOOKED, REST CLOSED AT ENTRY", "LOCK": "PROFIT BOOKED, REST CLOSED IN PROFIT"}.get(t["reason"], "CLOSED")
+    return f"{'✅' if won(t) else '❌'} {head}\n<b>{name}</b>\n\nExit: <code>{P(t['exit'])}</code>\nTotal result  <b>{100 * t['net'] / t['margin']:+.2f}%</b>\n{at}"
+
+
 def text(t, kind, chan=False):
+    if chan and kind in CHANNEL:
+        return chan_text(t, kind)
     P = render.price
     dot, head = "🟢" if t["side"] == "LONG" else "🔴", f"<b>{t['symbol']} {t['side']}</b>  ·  {t['tf'].upper()}"
     lv = f"Entry: <code>{P(t['entry'])}</code>\nTP: <code>{P(t['tp'])}</code>\nSL: <code>{P(t['sl'])}</code>\nR:R  <b>1:{t['rr']:.1f}</b>"
@@ -413,6 +435,8 @@ async def send_alert(b):
     owner = db.user(db.get("owner"))
     chat, col = (db.get("channel"), "chan_msg") if chan else (owner["id"], "msg")
     if not chat:
+        return
+    if chan and kind in ("limit", "signal"):                               # still queued from an older version
         return
     if kind == "cancel":                                                   # no new message: only mark the old limit post
         if t[col]:
