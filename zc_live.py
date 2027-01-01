@@ -21,7 +21,7 @@ ACCTS = ("demo", "real")
 acct = "demo"                                          # the account being handled; only changed while `lock` is held
 ORDER = "/openApi/swap/v2/trade/order"
 health = {"ok": 0, "error": ""}
-gone, partial, placed, told, missed = {}, {}, {}, set(), {}
+gone, partial, placed, told, missed, cut = {}, {}, {}, set(), {}, {}
 MAX_ORDERS = 190                                       # BingX allows 200 open orders
 
 
@@ -113,7 +113,10 @@ async def add_exit(r, kind, price, qty, whole, name):
         return
     placed[key] = time.time()
     try:
-        await exit_order(r, kind, price, qty, whole)
+        o = await exit_order(r, kind, price, qty, whole)
+        o = (o or {}).get("order", o) or {}
+        if not whole and o.get("orderId"):
+            db.put(f"zchalf:{r['id']}", str(o["orderId"]))
     except bingx.BxError as e:
         if e.code != 0 and key not in told:
             told.add(key)
@@ -132,7 +135,7 @@ async def sweep(orders):
     if not exits:
         return
     names = {o.get("symbol") for o in exits}
-    ended = [r for r in db.rows("SELECT * FROM zc_demo WHERE status='closed' AND acct=? AND closed>?", acct, db.now_ms() - 30 * 86_400_000)
+    ended = [r for r in db.rows("SELECT * FROM zc_demo WHERE (status='closed' OR reason='merged') AND acct=? AND closed>?", acct, db.now_ms() - 30 * 86_400_000)
              if r["symbol"] in names]
     live = active("rest", "open", only=acct)
     for o in exits:
@@ -168,6 +171,7 @@ async def close_now(r, why):
 def wanted(orders, positions, price):
     """Waiting limits that may rest on BingX now, nearest to price first."""
     out, seen = [], set()
+    running = db.rows("SELECT symbol,tf FROM zc_trades WHERE status='open'")
     mine, resting = active("open", only=acct), active("rest", only=acct)
     for t in db.rows("SELECT * FROM zc_trades WHERE status='limit'"):
         if t["symbol"] in price:
@@ -180,6 +184,8 @@ def wanted(orders, positions, price):
         if key in seen:
             continue                                   # same coin and side on another timeframe: only the nearer limit rests
         seen.add(key)
+        if any(x["symbol"] == t["symbol"] and x["tf"] != t["tf"] for x in running):
+            continue                                   # that coin is already traded on the other timeframe
         if any(m["symbol"] == t["symbol"] and (m["tf"] != t["tf"] or m["side"] == t["side"]) for m in mine):
             continue
         if any(p["symbol"] == t["symbol"] and side_of(p) == t["side"] for p in positions) and not any(
@@ -303,6 +309,9 @@ async def result(r):
             tell(r, "The position is closed, but BingX gave no result for it.")
         return
     px, net = float(p.get("avgClosePrice") or r["entry"]), float(p.get("netProfit") or 0)
+    if r["stage"] and worse(r, px):
+        save(r["id"], stage=0)
+        r["stage"] = 0
     half = r["stage"] and r["final"] != 2
     why = db.get(f"zcexit:{r['id']}") or ("Win: half was booked, rest closed" if half else "Closed in profit" if net > 0 else "Closed")
     with db.tx():
@@ -358,6 +367,62 @@ async def protect(r, orders, amt, price):
             await add_exit(r, "TAKE_PROFIT", way(r, Z.PART_AT), half, False, "50% take-profit")
 
 
+async def half_filled(r, orders, best):
+    """True only when the 50% order really filled. A smaller position alone proves nothing: an SL can close a part too."""
+    if any(abs(float(o.get("stopPrice") or 0) / way(r, Z.PART_AT) - 1) < 1e-4 for o in orders_of(r, orders, "TAKE_PROFIT")):
+        return False                                   # still waiting
+    if best >= Z.PART_AT * 0.98:
+        return True
+    oid = db.get(f"zchalf:{r['id']}")
+    if not oid:
+        return False
+    try:
+        x = await call("GET", ORDER, symbol=r["symbol"], orderId=oid)
+        return x.get("order", x).get("status") == "FILLED"
+    except bingx.BxError as e:
+        if missing(e):
+            return False
+        raise
+
+
+async def merge(positions):
+    """BingX keeps one position per coin and side. If two trades point to it, the first one follows it alone."""
+    first = {}
+    for r in active("open", only=acct):
+        key = (r["symbol"], r["side"])
+        if key not in first:
+            first[key] = r
+            continue
+        pos = next((p for p in positions if p["symbol"] == r["symbol"] and side_of(p) == r["side"]), None)
+        if not pos:
+            continue                                   # already closed: the result decides
+        k, amt = first[key], abs(float(pos["positionAmt"]))
+        if not k["stage"]:
+            save(k["id"], qty=amt, entry=float(pos["avgPrice"]))
+        k = db.one("SELECT * FROM zc_demo WHERE id=?", k["id"])
+        info = (await bingx.contracts())[k["symbol"]]
+        await exit_order(k, "STOP", stop_level(k), floor_to(amt, info["quantityPrecision"]), True)   # one SL for everything
+        save(r["id"], status="cancelled", final=1, reason="merged", closed=db.now_ms())
+
+
+def worse(r, px):
+    """Exit on the losing side of the entry: then no half was booked in profit, whatever the bot believed."""
+    return (px - r["entry"]) * (1 if r["side"] == "LONG" else -1) < 0
+
+
+def repair():
+    """One time: results from before this fix. One position counts once, and a false 'half booked' is not a win."""
+    seen = set()
+    for r in db.rows("SELECT * FROM zc_demo WHERE status='closed' ORDER BY id"):
+        key = (r["acct"], r["symbol"], r["position_id"])
+        if r["position_id"] and key in seen:
+            save(r["id"], status="cancelled", final=1, reason="merged")
+            continue
+        seen.add(key)
+        if r["stage"] and r["exit"] and worse(r, r["exit"]):
+            save(r["id"], stage=0)
+
+
 async def check_open(r, orders, pos):
     if not pos:
         if r["id"] in gone:                            # must be missing twice in a row
@@ -378,8 +443,21 @@ async def check_open(r, orders, pos):
     best = max((x - r["entry"]) / (r["tp"] - r["entry"]) for x in seen)
     P = render.price
     if r["stage"] == 0:
-        half_done = amt < r["qty"] * 0.75
-        if not half_done and best >= Z.PART_AT and (price - way(r, Z.PART_AT)) * d >= 0 and not any(
+        less = amt < r["qty"] * 0.75
+        half_done = less and await half_filled(r, orders, best)
+        cut[r["id"]] = cut.get(r["id"], 0) + 1 if less and not half_done else 0
+        if cut[r["id"]] >= 2:                          # part of it was closed, but not by the 50% order: go on with the rest
+            for o in orders_of(r, orders, "TAKE_PROFIT"):
+                if abs(float(o.get("stopPrice") or 0) / way(r, Z.PART_AT) - 1) < 1e-4:
+                    try:
+                        await cancel(r, o["orderId"])  # its size no longer fits, a new one follows
+                    except bingx.BxError as e:
+                        if not missing(e):
+                            raise
+                    placed.pop((r["id"], "50% take-profit"), None)
+            save(r["id"], qty=amt)
+            r["qty"], cut[r["id"]] = amt, 0
+        if not less and best >= Z.PART_AT and (price - way(r, Z.PART_AT)) * d >= 0 and not any(
                 abs(float(o.get("stopPrice") or 0) / way(r, Z.PART_AT) - 1) < 1e-4 for o in orders_of(r, orders, "TAKE_PROFIT")):
             missed[r["id"]] = missed.get(r["id"], 0) + 1
             if missed[r["id"]] in (1, 3):              # seen twice in a row, and never sent more than once
@@ -429,6 +507,12 @@ async def round_():
     orders = (d.get("orders") or []) if isinstance(d, dict) else d or []
     positions = await bingx.positions(acct)
     await sweep(orders)
+    try:
+        await merge(positions)
+    except bingx.BxError as e:
+        health["error"] = f"merged position: {e}"
+        log.warning("%s", health["error"])
+    rows = active("rest", "open", only=acct)
     price = await bingx.last_prices()
     todo = wanted(orders, positions, price) if on else []
     keep = {t["id"] for t in todo}
@@ -452,7 +536,8 @@ async def round_():
     have = {r["trade_id"] for r in active("rest", "open", only=acct)} | {
         r["trade_id"] for r in db.rows("SELECT trade_id FROM zc_demo WHERE (status='closed' OR final=1) AND acct=?", acct)}
     room = MAX_ORDERS - len(orders)
-    new = [t for t in todo if t["id"] not in have][:min(10, max(room, 0))]
+    used = {(r["symbol"], r["side"]) for r in active("rest", "open", only=acct)}   # never two entries on one position
+    new = [t for t in todo if t["id"] not in have and (t["symbol"], t["side"]) not in used][:min(10, max(room, 0))]
     if new:
         free = (await bingx.account(acct))["free"]
         hedge = str((await call("GET", "/openApi/swap/v1/positionSide/dual")).get("dualSidePosition")).lower() == "true"

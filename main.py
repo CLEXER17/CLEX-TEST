@@ -740,6 +740,10 @@ async def main():
     db.connect()
     db.put("owner", OWNER)
     ensure_user(OWNER, "Owner")
+    if not db.get("one_pos_v1"):
+        with db.tx():
+            zc_live.repair()
+            db.put("one_pos_v1", True)
     if not db.get("one_tf_v1"):
         with db.tx():
             zc.split_overlaps()
