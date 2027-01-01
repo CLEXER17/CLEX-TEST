@@ -18,7 +18,9 @@ TF = {"5m": (5 * MIN, "1h", 60 * MIN, 4000), "15m": (15 * MIN, "4h", 240 * MIN, 
       "30m": (30 * MIN, "6h", 360 * MIN, 2000), "1h": (60 * MIN, "1d", 1440 * MIN, 2000)}
 L2 = ("ARB OP STRK ZK IMX MNT POL MANTA TAIKO STX LINEA ALT CELO SKL CTSI MERL B2 SOPH ERA LAYER MOVE AEVO LUMIA CYBER "
       "RON XAI METIS HEMI ZORA MEGA PLUME CARV G ZKP CORE S AZTEC BARD FRAX LSK APEX DUSK ESPORTS SOON NIL BABY RIF").split()
-DEFAULT = {"start": 1000, "since": 0, "on": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False}
+DEFAULT = {"start": 1000, "since": 0, "on": True, "tfs": ["5m", "15m"], "margin": 100, "lev": 2, "limits": True, "fills": True, "chan": False,
+           "winners": True}                                                # trade only the coins above WIN_MIN in the 15M coin test
+WIN_MIN = 9
 engines = {}
 done = {}
 health = {"scan": 0, "coins": 0, "error": "", "loading": ""}
@@ -46,6 +48,34 @@ async def refresh_coins():
         for s in new:
             db.run("INSERT INTO zc_coins(symbol,pos) VALUES(?,(SELECT COALESCE(MAX(pos),0)+1 FROM zc_coins))", s)
     return len(new)
+
+
+def fresh(sym):
+    """A coin that was off starts again from today's state, so candles from the time it was off can never become trades."""
+    if not db.one("SELECT 1 x FROM zc_trades WHERE symbol=? AND status='open' LIMIT 1", sym):
+        db.run("DELETE FROM zc_state WHERE symbol=?", sym)
+        for tf in TF:
+            engines.pop((sym, tf), None)
+
+
+async def use_coins(syms):
+    """Trade exactly these coins. Others are switched off: their waiting limits go, open trades run to their end.
+    A coin the owner banned stays banned. Returns (coins active now, switched on, switched off)."""
+    async with lock:
+        with db.tx():
+            have = {r["symbol"]: r["status"] for r in db.rows("SELECT symbol,status FROM zc_coins")}
+            new = [s for s in syms if have.get(s, "off") == "off"]
+            gone = [s for s, st in have.items() if st == "on" and s not in syms]
+            for s in gone:
+                db.run("UPDATE zc_coins SET status='off' WHERE symbol=?", s)
+                drop_limits("symbol=?", s)
+            for s in new:
+                fresh(s)
+            for i, s in enumerate(syms):
+                db.run("INSERT INTO zc_coins(symbol,pos) VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET pos=excluded.pos,"
+                       "status=CASE status WHEN 'off' THEN 'on' ELSE status END", s, i - 100_000)
+        done.clear()                                                       # load the new coins right away
+    return [s for s in syms if have.get(s) != "banned"], new, gone
 
 
 # ---------------------------------------------------------------- candles

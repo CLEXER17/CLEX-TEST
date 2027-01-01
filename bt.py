@@ -157,15 +157,18 @@ async def run_and_report():
 COIN_MONEY = 100                                                           # margin of every trade in the coin test, in $
 
 
-async def coins_run():
-    """15M, every crypto perpetual on BingX. Each coin has its own $100: that is the margin of each of its trades."""
-    tf, lev = "15m", zc.cfg()["lev"]
+async def coins_run(old=None):
+    """15M, every crypto perpetual on BingX. Each coin has its own $100: that is the margin of each of its trades.
+    old: an earlier result. Then only the coins missing in it are loaded and added."""
+    tf, lev = "15m", old["lev"] if old else zc.cfg()["lev"]
     ms, hi, hms, count = zc.TF[tf]
     syms = zc.top_symbols(await bingx.contracts(), await bingx.volumes(), 10 ** 6)
-    rows, short, failed, gate = [], 0, list(syms), asyncio.Semaphore(3)
-    first, done = None, 0
+    rows = list(old["rows"]) if old else []
+    have = {r["s"] + "-USDT" for r in rows}
+    syms = [s for s in syms if s not in have]
+    short, failed, why, first, done = 0, list(syms), {}, old["first"] if old else None, 0
 
-    async def one(sym):
+    async def one(sym, gate):
         nonlocal first, short, done
         async with gate:
             try:
@@ -174,6 +177,7 @@ async def coins_run():
                 hbars = [x for x in await zc.history(sym, hi, hms, 0, 1000) if x["t"] + hms <= now]
             except bingx.BxError as e:
                 log.warning("coin test %s: %s", sym, e)
+                why[sym] = str(e)[:80]
                 return
             failed.remove(sym)
             done += 1
@@ -187,14 +191,20 @@ async def coins_run():
             days = (bars[-1]["t"] + ms - bars[0]["t"]) / 86_400_000
             rows.append(dict(s=sym.replace("-USDT", ""), n=m["n"], w=m["wins"], l=m["n"] - m["wins"], wr=m["wr"], net=m["net"],
                              open=m["open"], run=m["running"], dd=m["dd"], days=days))
-    for _ in range(2):                                                     # a second try for coins BingX did not answer
-        await asyncio.gather(*(one(s) for s in list(failed)))
+    for wait in (0, 15, 30, 60, 90, 120):                                  # BingX limits requests: wait longer and go slower each time
         if not failed:
             break
-        await asyncio.sleep(5)
+        if wait:
+            state["step"] = f"{done} of {len(syms)} coins checked, {len(failed)} left. Waiting {wait}s, then trying them again"
+            await asyncio.sleep(wait)
+        gate, before = asyncio.Semaphore(1 if wait else 3), len(failed)
+        await asyncio.gather(*(one(s, gate) for s in list(failed)))
+        if wait >= 60 and len(failed) == before:
+            break                                                          # two slow tries changed nothing: BingX has no candles for them
     if not rows:
         raise RuntimeError("no candles")
-    return dict(t=db.now_ms(), first=first, lev=lev, rows=rows, short=short, bad=len(failed))
+    return dict(t=db.now_ms(), first=first, lev=lev, rows=rows, short=short, bad=len(failed),
+                missing=[[s.replace("-USDT", ""), why.get(s, "")] for s in failed])
 
 
 def coin_line(r):
@@ -230,15 +240,34 @@ def coin_csv(x):
     return f.getvalue().encode()
 
 
-async def coins_and_report():
+async def pick(x):
+    """Owner's rule: only coins above $9 PnL in the coin test are traded. Returns the message about it."""
+    if not zc.cfg()["winners"]:
+        return ""
+    if x.get("bad", 0) > len(x["rows"]):
+        return "⚠️ Too many coins could not be loaded, so the trading list was not changed."
+    good = [r["s"] + "-USDT" for r in sorted(x["rows"], key=lambda r: -r["net"]) if r["net"] > zc.WIN_MIN]
+    if not good:
+        return f"⚠️ No coin made more than ${zc.WIN_MIN}, so the trading list was not changed."
+    now, new, gone = await zc.use_coins(good)
+    db.put("picked", db.now_ms())
+    return (f"🏆 <b>Trading list updated</b>\n\nOnly coins above +${zc.WIN_MIN} are traded now: <b>{len(now)}</b>\n"
+            f"<code>{' '.join(s.replace('-USDT', '') for s in now)}</code>\n\nAdded {len(new)}, switched off {len(gone)}. "
+            "Limits of switched off coins are cancelled. Trades already open run to their end.")
+
+
+async def coins_and_report(add=False):
     if state["busy"]:
         return
     state.update(busy=True, step="Reading the coin list", error="", part=0)
     try:
-        x = await coins_run()
+        x = await coins_run(db.get("bt_coins") if add else None)
         db.put("bt_coins", x)
         await tg.media(db.get("owner"), "document", coin_csv(x), "coin_test_15m.csv", "All coins, best first")
         db.queue({"k": "text", "chat": db.get("owner"), "text": coin_summary(x)}, 1)
+        note = await pick(x)
+        if note:
+            db.queue({"k": "text", "chat": db.get("owner"), "text": note}, 1)
     except Exception as e:
         log.exception("coin test failed")
         state["error"] = str(e)[:100] or type(e).__name__
@@ -254,6 +283,15 @@ async def first_run():
         await asyncio.sleep(20)
         await run_and_report()
         db.put("bt_first", True)
+    if db.get("bt_coins") and not db.get("picked"):                        # use the result that is already there
+        note = await pick(db.get("bt_coins"))
+        if note:
+            db.queue({"k": "text", "chat": db.get("owner"), "text": note}, 1)
+    if (db.get("bt_coins") or {}).get("bad") and not db.get("coins_rest"):    # coins the first version gave up on
+        while not (zc.health["scan"] and not zc.health["loading"]):
+            await asyncio.sleep(5)
+        await coins_and_report(add=True)
+        db.put("coins_rest", True)
     if not db.get("coins_first"):                                          # the owner asked for this list: run it once by itself
         while not (zc.health["scan"] and not zc.health["loading"]):
             await asyncio.sleep(5)

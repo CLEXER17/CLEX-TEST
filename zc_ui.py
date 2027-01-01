@@ -319,8 +319,8 @@ async def coin_test(ctx, u, act=None, page="0"):
     """15M result of every BingX coin on its own."""
     await pad(ctx, u, "res")
     x = db.get("bt_coins")
-    if act == "go" and not bt.state["busy"]:
-        asyncio.create_task(bt.coins_and_report())
+    if act in ("go", "rest") and not bt.state["busy"]:
+        asyncio.create_task(bt.coins_and_report(add=act == "rest" and bool(x)))
         asyncio.create_task(follow(dict(ctx)))
         await animate(ctx, "🪙 <b>Starting the coin test</b>")
     if act == "csv" and x:
@@ -340,7 +340,9 @@ async def coin_test(ctx, u, act=None, page="0"):
         return await show(ctx, text, kb(pages(f"zcx:{act}", page, len(rows) > (page + 1) * size),
                                         [btn(f"{'✅ ' if act == k else ''}{n}", f"zcx:{k}:0", "primary") for k, n in (("best", "Best"), ("worst", "Worst"), ("name", "A to Z"))],
                                         [btn("⬇️ Download CSV", "zcx:csv", "success"), btn("⬅️ Coin test", "zcx")]))
-    await show(ctx, bt.coin_summary(x) + err, kb([btn("📋 All coins", "zcx:best:0", "primary"), btn("⬇️ Download CSV", "zcx:csv", "success")],
+    if x.get("missing"):
+        err = "\n\n<b>Not loaded</b>\n" + "\n".join(f"{a}: {tg_safe(b)}" for a, b in x["missing"][:8]) + ("\n..." if len(x["missing"]) > 8 else "") + err
+    await show(ctx, bt.coin_summary(x) + err, kb([btn(f"🔄 Load the missing {x['bad']}", "zcx:rest", "success")] if x["bad"] else [], [btn("📋 All coins", "zcx:best:0", "primary"), btn("⬇️ Download CSV", "zcx:csv", "success")],
                                                  [btn("▶️ Run again", "zcx:go")], [RES]))
 
 
@@ -404,8 +406,11 @@ async def rules(ctx, u, *_):
 async def settings(ctx, u, act=None, val=None):
     """Handles the switches of the admin groups, then shows the group again."""
     c, note = zc.cfg(), ""
-    if act in ("on", "limits", "fills"):
+    if act in ("on", "limits", "fills", "winners"):
         c[act] = not c[act]
+        if act == "winners":
+            note = (f"After each coin test only coins above +${zc.WIN_MIN} are traded." if c["winners"]
+                    else "The list stays as it is now. Coin tests no longer change it.")
         if act == "on":
             note = "" if c["on"] else "Paused: no new limits are added. Limits already waiting and open trades still run."
     elif act == "tf" and val in zc.TF:
@@ -454,9 +459,11 @@ async def scan(ctx, u, note=""):
     c = zc.cfg()
     n = lambda st: db.one("SELECT COUNT(*) n FROM zc_coins WHERE status=?", st)["n"]
     text = "👑 Admin › 💹 Trading › 🪙 <b>Coins</b>\n\n" + light(c["on"], "Scanner", "RUNNING" if c["on"] else "PAUSED") + "".join(light(x in c["tfs"], x.upper()) for x in zc.TF)
+    text += light(c["winners"], f"Only coins above +${zc.WIN_MIN} in the coin test")
     await show(ctx, text + f"\n<b>{n('on')}</b> coins active, <b>{n('banned')}</b> banned" + (f"\n\n{note}" if note else ""),
                kb([switch("🎯 Scanner", "on")], [btn(f"{x.upper()}: {'ON' if x in c['tfs'] else 'OFF'}", f"zcs:tf:{x}", on(x in c["tfs"])) for x in zc.TF],
-                  [btn("📋 Coin list", "zcc:0", "primary"), btn("➕ Add top 100", "zcs:top", "primary")], [ADM]))
+                  [switch("🏆 Winners only", "winners")],
+                  [btn("📋 Coin list", "zcc:0", "primary")] + ([] if c["winners"] else [btn("➕ Add top 100", "zcs:top", "primary")]), [ADM]))
 
 
 async def alerts(ctx, u, note=""):
@@ -519,7 +526,7 @@ async def coins(ctx, u, page="0"):
     await pad(ctx, u, "tr")
     db.set_user(u["id"], state="zccoin")
     page, size = int(page), 24
-    cs = db.rows("SELECT * FROM zc_coins ORDER BY pos")
+    cs = db.rows("SELECT * FROM zc_coins WHERE status<>'off' ORDER BY pos")
     b = [btn(("✅ " if c["status"] == "on" else "🚫 ") + c["symbol"].replace("-USDT", ""), f"zcb:{c['symbol']}:{page}", on(c["status"] == "on"))
          for c in cs[page * size:(page + 1) * size]]
     await show(ctx, f"👑 Admin › 💹 Trading › 🪙 Coins › 📋 <b>Coin list</b>  ·  {sum(c['status'] == 'on' for c in cs)} active\n\nTap to ban or unban. Send a name such as <code>ETH</code> to add it.\n"
@@ -534,6 +541,8 @@ async def ban(ctx, u, sym, page="0"):
             db.run("UPDATE zc_coins SET status=? WHERE symbol=?", "banned" if c["status"] == "on" else "on", sym)
             if c["status"] == "on":
                 zc.drop_limits("symbol=?", sym)
+            else:
+                zc.fresh(sym)
     await coins(ctx, u, page)
 
 
@@ -545,12 +554,14 @@ async def add(ctx, u, text):
     out = []
     for n in list(dict.fromkeys(re.findall(r"[A-Z0-9]+", re.sub(r"[-/]?USDT\b", "", text.upper()))))[:30]:
         sym = f"{n}-USDT"
-        if db.one("SELECT 1 x FROM zc_coins WHERE symbol=?", sym):
+        if db.one("SELECT 1 x FROM zc_coins WHERE symbol=? AND status<>'off'", sym):
             out.append(f"▫️ {n} is already in the list")
         elif int(listed.get(sym, {}).get("status") or 0) != 1:
             out.append(f"❌ {n} is not an active BingX USDT perpetual")
         else:
-            db.run("INSERT INTO zc_coins(symbol,pos) VALUES(?,(SELECT COALESCE(MAX(pos),0)+1 FROM zc_coins))", sym)
+            zc.fresh(sym)
+            db.run("INSERT INTO zc_coins(symbol,pos) VALUES(?,(SELECT COALESCE(MAX(pos),0)+1 FROM zc_coins)) "
+                   "ON CONFLICT(symbol) DO UPDATE SET status='on'", sym)
             out.append(f"✅ {n} added. It joins at the next candle close.")
     await show(ctx, "\n".join(out) or "No coin names found.", kb([btn("⬅️ Zone coins", "zcc:0", "primary")]))
 
