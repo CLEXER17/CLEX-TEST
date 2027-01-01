@@ -45,6 +45,74 @@ async def board(force=False):
     await tg.pin(chan, m["message_id"])
 
 
+DAY = 86_400_000
+SHIFT = 19_800_000                                                          # IST is 5:30 ahead of UTC
+WAIT = 6 * 60_000                                                           # the last candles of the day must be checked first
+
+
+def day_text(start):
+    """Result of one IST day. Made from the closed trades when it is posted, never stored itself."""
+    t = db.rows("SELECT net,margin,lev,reason FROM zc_trades WHERE status='closed' AND closed>? AND closed<=?", max(start, zc.cfg()["since"]), start + DAY)
+    pct = [100 * x["net"] / x["margin"] for x in t]
+    up, down, wins = sum(p for p in pct if p > 0), sum(p for p in pct if p <= 0), sum(zc.won(x) for x in t)
+    head = f"📅 <b>Daily scoreboard  ·  {render.when(start).rsplit(' ', 2)[0]}</b>\n\n"
+    if not t:
+        return head + "No trade closed today.\n\n<i>Paper results.</i>"
+    return (head + f"✅ Wins  <b>{wins}</b>\n❌ Losses  <b>{len(t) - wins}</b>\nWin rate  <b>{100 * wins / len(t):.0f}%</b>\n\n"
+            f"🟢 Profit  <b>{up:+.2f}%</b>\n🔴 Loss  <b>{down:+.2f}%</b>\n{'📈' if up + down >= 0 else '📉'} Day total  <b>{up + down:+.2f}%</b>\n\n"
+            "<i>All trades of the day added up, in % of the margin of a trade, after fees. Paper results.</i>")
+
+
+def clean():
+    """Remove what nobody needs again. Closed trades stay: balance, stats and progress are counted from them."""
+    old = db.now_ms() - 2 * DAY
+    with db.tx():
+        db.run("DELETE FROM zc_trades WHERE status='cancelled' AND COALESCE(closed,placed)<? AND id<(SELECT MAX(id) FROM zc_trades) "
+               "AND id NOT IN (SELECT trade_id FROM zc_demo WHERE status IN ('rest','open') AND trade_id IS NOT NULL)", old)
+        db.run("DELETE FROM zc_state WHERE symbol NOT IN (SELECT symbol FROM zc_coins WHERE status='on') "
+               "AND symbol NOT IN (SELECT symbol FROM zc_trades WHERE status IN ('open','signal'))")
+
+
+async def daily_score():
+    """After midnight IST: post the day that ended, pin it, unpin the one before. Only its message id is remembered."""
+    now = db.now_ms()
+    today = (now + SHIFT) // DAY * DAY - SHIFT
+    if db.get("day_done") is None:
+        db.put("day_done", today)                                          # the first one comes after the first full or started day
+    if db.get("day_done") >= today or now < today + WAIT:
+        return
+    chan = db.get("channel")
+    if chan and db.get("day_score", True):
+        try:
+            m = await tg.send(chan, day_text(today - DAY))
+        except tg.TgError as e:
+            if e.code in (0, 429) or e.code >= 500:
+                return                                                     # Telegram trouble: again in a minute
+            log.warning("daily scoreboard: %s", e)
+            m = None
+        db.put("day_done", today)
+        if m:
+            before = db.get("day_msg")
+            db.put("day_msg", m["message_id"])
+            for mid, on in ((m["message_id"], True), (before, False)):
+                if mid:
+                    try:
+                        await tg.pin(chan, mid, on)
+                    except tg.TgError as e:
+                        log.warning("daily scoreboard pin: %s", e)
+    db.put("day_done", today)
+    clean()
+
+
+async def daily_loop():
+    while True:
+        try:
+            await daily_score()
+        except Exception:
+            log.exception("daily scoreboard failed")
+        await asyncio.sleep(60)
+
+
 async def deliver(b):
     if b["k"] == "text":
         await tg.send(b["chat"], b["text"], reply_to=b.get("reply"))

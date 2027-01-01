@@ -232,7 +232,7 @@ async def user_(ctx, u, uid, act=None):
 async def channel(ctx, u, act=None):
     await pad(ctx, u, "msgs")
     ask(u["id"], "chan")
-    flags = {"images": ("chan_images", True), "anim": ("chan_anim", True), "board": ("board", True)}
+    flags = {"images": ("chan_images", True), "anim": ("chan_anim", True), "board": ("board", True), "day": ("day_score", True)}
     if act in flags:
         k, d = flags[act]
         db.put(k, not db.get(k, d))
@@ -241,7 +241,7 @@ async def channel(ctx, u, act=None):
     elif act == "posts":
         db.put("zc", {**zc.cfg(), "chan": not zc.cfg()["chan"]})
     elif act == "off":
-        for k in ("channel", "channel_name", "board_msg"):
+        for k in ("channel", "channel_name", "board_msg", "day_msg"):
             db.put(k, None)
     elif act == "test" and db.get("channel"):
         m = await tg.send(db.get("channel"), "🧪 Test post from CLEXER.")
@@ -255,10 +255,10 @@ async def channel(ctx, u, act=None):
     g = lambda name, a: btn(f"{name}: {'ON' if db.get(*flags[a]) else 'OFF'}", f"chan:{a}", on(db.get(*flags[a])))
     L = zc_ui.light
     await show(ctx, f"👑 Admin › 💬 Messages › 📢 <b>{esc(db.get('channel_name') or 'Channel')}</b>\n\n" + L(zc.cfg()["chan"], "Trade posts") + L(db.get("chan_images", True), "Images")
-               + L(db.get("chan_anim", True), "Animations") + L(db.get("board", True), "Pinned scoreboard"),
+               + L(db.get("chan_anim", True), "Animations") + L(db.get("board", True), "Live scoreboard") + L(db.get("day_score", True), "Daily scoreboard, after midnight"),
                kb([btn(f"📣 Trade posts: {'ON' if zc.cfg()['chan'] else 'OFF'}", "chan:posts", on(zc.cfg()["chan"]))],
-                  [g("🖼 Images", "images"), g("🎬 Animations", "anim")], [g("📋 Scoreboard", "board")],
-                  [btn("📋 New pinned scoreboard", "chan:board!", "primary")],
+                  [g("🖼 Images", "images"), g("🎬 Animations", "anim")], [g("📋 Live score", "board"), g("📅 Daily score", "day")],
+                  [btn("📋 New live scoreboard", "chan:board!", "primary")],
                   [btn("🧪 Send test", "chan:test", "primary"), btn("🔌 Disconnect", "chan:off", "danger")], [btn("⬅️ Messages", "msgs")]))
 
 
@@ -275,6 +275,7 @@ async def connect_channel(ctx, u, ref):
         return await show(ctx, "I need the <b>Post messages</b> right in that channel.", kb([btn("⬅️ Messages", "msgs")]))
     if c["id"] != db.get("channel"):
         db.put("board_msg", None)
+        db.put("day_msg", None)
         db.run("UPDATE zc_trades SET chan_msg=NULL WHERE status IN ('limit','open')")
     db.put("channel", c["id"])
     db.put("channel_name", c.get("title", ref))
@@ -780,7 +781,7 @@ async def main():
         db.queue({"k": "text", "chat": OWNER, "text": f"🟢 <b>CLEXER is online.</b> {n} trades in storage." if storage_ok() else
                   "🚨 <b>No Railway volume is connected.</b>\nAll data will be lost on the next redeploy. Add a volume with mount path <code>/data</code> to this service."})
         log.info("Started @%s, data in %s", me.get("username"), db.DATA_DIR)
-        jobs = [asyncio.create_task(j) for j in (updates(), notify.loop(), daily_backup(), zc.loop(), zc_live.loop(), bt.first_run())]
+        jobs = [asyncio.create_task(j) for j in (updates(), notify.loop(), notify.daily_loop(), daily_backup(), zc.loop(), zc_live.loop(), bt.first_run())]
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)

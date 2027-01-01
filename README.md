@@ -33,7 +33,7 @@ The bot is a house with four rooms:
   - 🛠 **System**: problems, backup, BingX test, help
 - ⚙️ **Settings**: images, animations, keypad
 
-Use a futures-only API key, never one that can withdraw. For the channel, add the bot as administrator with Post and Edit messages. The channel gets entries, booked profit and results, each trade in its own reply thread. Limit orders are not posted there.
+Use a futures-only API key, never one that can withdraw. For the channel, add the bot as administrator with Post and Edit messages. The channel gets entries, booked profit and results, each trade in its own reply thread. Limit orders are not posted there. Just after midnight IST it also gets a pinned scoreboard of the day.
 
 ## Real money
 REAL starts OFF and needs your confirmation in the bot. It follows the same rules as paper.
