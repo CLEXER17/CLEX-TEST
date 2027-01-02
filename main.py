@@ -255,7 +255,7 @@ async def channel(ctx, u, act=None):
     g = lambda name, a: btn(f"{name}: {'ON' if db.get(*flags[a]) else 'OFF'}", f"chan:{a}", on(db.get(*flags[a])))
     L = zc_ui.light
     await show(ctx, f"👑 Admin › 💬 Messages › 📢 <b>{esc(db.get('channel_name') or 'Channel')}</b>\n\n" + L(zc.cfg()["chan"], "Trade posts") + L(db.get("chan_images", True), "Images")
-               + L(db.get("chan_anim", True), "Animations") + L(db.get("board", True), "Live scoreboard") + L(db.get("day_score", True), "Daily scoreboard, after midnight"),
+               + L(db.get("chan_anim", True), "Animations") + L(db.get("board", True), "Live scoreboard") + L(db.get("day_score", True), "Daily scoreboard, real account"),
                kb([btn(f"📣 Trade posts: {'ON' if zc.cfg()['chan'] else 'OFF'}", "chan:posts", on(zc.cfg()["chan"]))],
                   [g("🖼 Images", "images"), g("🎬 Animations", "anim")], [g("📋 Live score", "board"), g("📅 Daily score", "day")],
                   [btn("📋 New live scoreboard", "chan:board!", "primary")],

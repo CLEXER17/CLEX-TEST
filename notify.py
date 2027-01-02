@@ -4,11 +4,13 @@ import html
 import json
 import logging
 import time
+from decimal import Decimal
 
 import db
 import render
 import tg
 import zc
+import zc_live
 
 log = logging.getLogger("notify")
 last_error = {"t": 0, "text": ""}
@@ -50,17 +52,64 @@ SHIFT = 19_800_000                                                          # IS
 WAIT = 6 * 60_000                                                           # the last candles of the day must be checked first
 
 
-def day_text(start):
-    """Result of one IST day. Made from the closed trades when it is posted, never stored itself."""
-    t = db.rows("SELECT net,margin,lev,reason FROM zc_trades WHERE status='closed' AND closed>? AND closed<=?", max(start, zc.cfg()["since"]), start + DAY)
-    pct = [100 * x["net"] / x["margin"] for x in t]
-    up, down, wins = sum(p for p in pct if p > 0), sum(p for p in pct if p <= 0), sum(zc.won(x) for x in t)
-    head = f"📅 <b>Daily scoreboard  ·  {render.when(start).rsplit(' ', 2)[0]}</b>\n\n"
+def exact(v, sign=True):
+    """An amount with every digit BingX gave, at least two decimals, never rounded."""
+    a = format(abs(v).normalize(), "f")
+    whole, _, rest = a.partition(".")
+    return f"{('-' if v < 0 else '+') if sign else ''}{int(whole):,}.{rest.ljust(2, '0')}"
+
+
+def day_trades(start):
+    """The bot's trades on the REAL BingX account that closed on this IST day. Money is counted in exact decimals."""
+    t = db.rows("SELECT symbol,side,tf,stage,net,reason FROM zc_demo WHERE acct='real' AND status='closed' AND closed>? AND closed<=? ORDER BY closed,id",
+                start, start + DAY)
+    for x in t:
+        x["net"] = None if x["net"] is None else Decimal(str(x["net"]))
+    return t
+
+
+def day_text(start, t, part=1.0):
+    """The scoreboard. part below 1 is one step of the text animation."""
+    known = [x for x in t if x["net"] is not None]
+    up, down = sum((x["net"] for x in known if x["net"] > 0), Decimal(0)), sum((x["net"] for x in known if x["net"] <= 0), Decimal(0))
+    wins, net = sum(x["net"] > 0 or bool(x["stage"]) for x in known), up + down
+    head = f"📅 <b>Daily scoreboard  ·  {render.when(start).rsplit(' ', 2)[0]}</b>\n💵 BingX real account\n\n"
     if not t:
-        return head + "No trade closed today.\n\n<i>Paper results.</i>"
-    return (head + f"✅ Wins  <b>{wins}</b>\n❌ Losses  <b>{len(t) - wins}</b>\nWin rate  <b>{100 * wins / len(t):.0f}%</b>\n\n"
-            f"🟢 Profit  <b>{up:+.2f}%</b>\n🔴 Loss  <b>{down:+.2f}%</b>\n{'📈' if up + down >= 0 else '📉'} Day total  <b>{up + down:+.2f}%</b>\n\n"
-            "<i>All trades of the day added up, in % of the margin of a trade, after fees. Paper results.</i>")
+        return head + "No trade closed today."
+    if part < 1:
+        n, k = round(part * 10), Decimal(str(part))
+        show = lambda v: exact((v * k).quantize(Decimal("0.01")))
+        return (head + f"⏳ Counting {len(known)} trades\n<code>{'▰' * n}{'▱' * (10 - n)}</code>\n\n"
+                f"🟢 Profit  <b>{show(up)}</b>\n🔴 Loss  <b>{show(down) if down else '0.00'}</b>")
+    text = head + (f"✅ Wins  <b>{wins}</b>   ·   ❌ Losses  <b>{len(known) - wins}</b>\nWin rate  <b>{100 * wins / len(known) if known else 0:.0f}%</b>\n\n"
+                   f"🟢 Profit  <b>{exact(up)} USDT</b>\n🔴 Loss  <b>{exact(down) if down else '0.00'} USDT</b>\n"
+                   f"{'📈' if net >= 0 else '📉'} <b>Total  {exact(net)} USDT</b>\n\n<b>Trades</b>\n")
+    for x in t[:25]:
+        good = x["net"] is not None and (x["net"] > 0 or x["stage"])
+        text += f"{'✅' if good else '❌' if x['net'] is not None else '❔'} {x['symbol'].replace('-USDT', '')} {x['side']} {x['tf'].upper()}  <code>{'no result from BingX' if x['net'] is None else exact(x['net'])}</code>\n"
+    return text + (f"and {len(t) - 25} more\n" if len(t) > 25 else "") + "\n<i>After fees.</i>"
+
+
+async def post_day(chan, start, t):
+    """Send the scoreboard. The animation is the same text message being edited, no picture, video or GIF."""
+    final = day_text(start, t)
+    if not t or not db.get("chan_anim", True):
+        return await tg.send(chan, final)
+    m = await tg.send(chan, day_text(start, t, 0.1))
+    for p in (0.3, 0.5, 0.7, 0.9):
+        await asyncio.sleep(1.2)
+        try:
+            await tg.edit(chan, m["message_id"], day_text(start, t, p))
+        except tg.TgError:
+            break
+    for wait in (1.2, 5, 15, 30):                                          # the exact result must always arrive
+        await asyncio.sleep(wait)
+        try:
+            await tg.edit(chan, m["message_id"], final)
+            return m
+        except tg.TgError as e:
+            log.warning("daily scoreboard edit: %s", e)
+    return await tg.send(chan, final)
 
 
 def clean():
@@ -82,9 +131,10 @@ async def daily_score():
     if db.get("day_done") >= today or now < today + WAIT:
         return
     chan = db.get("channel")
-    if chan and db.get("day_score", True):
+    t = day_trades(today - DAY)
+    if chan and db.get("day_score", True) and (t or zc_live.mode() == "real"):   # REAL is off and nothing closed: nothing to post
         try:
-            m = await tg.send(chan, day_text(today - DAY))
+            m = await post_day(chan, today - DAY, t)
         except tg.TgError as e:
             if e.code in (0, 429) or e.code >= 500:
                 return                                                     # Telegram trouble: again in a minute
